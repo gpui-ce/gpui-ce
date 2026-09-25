@@ -88,6 +88,7 @@ pub type FnAssetLoader = Arc<dyn Fn() -> Option<AssetData> + 'static + Send + Sy
 ///
 /// `Cow<'static, [u8]>` converts into the `PreLoaded` variant, and a closure that returns
 /// `Option<AssetData>` converts into `OnDemand`.
+#[derive(Clone)]
 pub enum AssetEntry {
     /// The bytes are ready now: static data compiled into the binary, or a file that was already
     /// read. The registry returns them without copying.
@@ -107,6 +108,18 @@ where
 {
     fn from(value: F) -> Self {
         Self::OnDemand(Arc::new(value))
+    }
+}
+impl AssetEntry {
+    /// Returns the asset data. If the asset is static/embedded or pre-loaded,
+    /// this will return [`Cow::Borrowed(&'this [u8])`] (the data may be 'static lifetime aka embedded/bundled or simply owned by the registry).
+    /// If the asset mapped to the path is load-on-demand, the loader is queried and its result returned as [`Cow::Owned(Vec<u8>)`].
+    pub fn load(&self) -> Option<Cow<'_, [u8]>> {
+        match self {
+            AssetEntry::PreLoaded(Cow::Borrowed(data)) => Some(Cow::Borrowed(data)),
+            AssetEntry::PreLoaded(Cow::Owned(data)) => Some(Cow::Borrowed(data.as_bytes())),
+            AssetEntry::OnDemand(loader) => loader(),
+        }
     }
 }
 
@@ -206,12 +219,15 @@ impl AssetRegistry {
     /// Preloaded entries are returned as [`Cow::Borrowed`] with no copy. An on-demand entry runs its
     /// loader on each call, so the bytes may be read from disk again. An on-demand loader that
     /// returns `None` makes this return `None` too.
+    pub fn get(&self, path: impl AsRef<str>) -> Option<&AssetEntry> {
+        self.entries.get(path.as_ref())
+    }
+
+    /// Returns the asset data for a given path/key. If the asset is static/embedded or pre-loaded,
+    /// this will return [`Cow::Borrowed(&'this [u8])`] (the data may be 'static lifetime aka embedded/bundled or simply owned by the registry).
+    /// If the asset mapped to the path is load-on-demand, the loader is queried and its result returned as [`Cow::Owned(Vec<u8>)`].
     pub fn load<'this>(&'this self, path: impl AsRef<str>) -> Option<Cow<'this, [u8]>> {
-        match self.entries.get(path.as_ref())? {
-            AssetEntry::PreLoaded(Cow::Borrowed(data)) => Some(Cow::Borrowed(data)),
-            AssetEntry::PreLoaded(Cow::Owned(data)) => Some(Cow::Borrowed(data.as_bytes())),
-            AssetEntry::OnDemand(loader) => loader(),
-        }
+        self.get(path)?.load()
     }
 
     /// Adds each `(path, entry)` pair in order.
