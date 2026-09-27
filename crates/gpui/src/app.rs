@@ -118,12 +118,6 @@ impl AppCell {
     }
 }
 
-impl AppContext for Rc<AppCell> {}
-impl ImpliedAppEntity for Rc<AppCell> {}
-impl ImpliedAppWindow for Rc<AppCell> {}
-impl ImpliedAppTask for Rc<AppCell> {}
-impl ImpliedAppGlobals for Rc<AppCell> {}
-
 /// Internally wrapped reference to [`App`] for usage with [`Rc<AppCell>`].
 #[derive(Deref, DerefMut)]
 #[deref(forward)]
@@ -194,6 +188,18 @@ impl Drop for AppRefMut<'_> {
 /// complete app. `TestApp` runs app code without a display, and is available with the
 /// `test-support` feature.
 pub struct Application(Rc<AppCell>);
+
+// Allowing [`Application`] to be accessed like other app contexts.
+impl ImpliedAppEntity for Application {}
+impl crate::app_borrow::UpgradeApp for Application {
+    fn upgrade(&self) -> impl crate::app_borrow::BorrowApp {
+        self.0.clone()
+    }
+
+    fn upgrade_mut(&mut self) -> impl crate::app_borrow::BorrowAppMut {
+        self.0.clone()
+    }
+}
 
 /// A strong handle to an [`Application`] started with [`Application::run`].
 ///
