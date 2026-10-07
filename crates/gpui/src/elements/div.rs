@@ -22,7 +22,7 @@
 use crate::{
     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, Bounds, ClickEvent, CursorStyle,
     DispatchPhase, Display, Element, ElementId, Entity, EntityId, ExternalDragPayload,
-    FlexDirection, FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId,
+    FlexDirection, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, HitboxId,
     ImageCacheProvider, InspectorElementId, IntoElement, IsZero, KeyContext, KeyDownEvent,
     KeyUpEvent, KeyboardButton, KeyboardClickEvent, LayoutId, ModifiersChangedEvent, MouseButton,
     MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent,
@@ -5128,7 +5128,7 @@ fn handle_tooltip_check_visible_and_update(
 #[derive(Default)]
 pub(crate) struct GroupHitboxes(HashMap<SharedString, SmallVec<[HitboxId; 1]>>);
 
-impl Global for GroupHitboxes {}
+impl crate::Global for GroupHitboxes {}
 
 impl GroupHitboxes {
     pub fn get(name: &SharedString, cx: &mut App) -> Option<HitboxId> {
