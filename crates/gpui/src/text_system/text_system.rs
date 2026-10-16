@@ -80,11 +80,13 @@ impl TextSystem {
     /// ```
     ///
     /// See [text](crate::_documentation::guides::text) for how fonts are chosen.
-    pub fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+    pub fn add_fonts(&self, fonts: impl IntoIterator<Item = Cow<'static, [u8]>>) -> Result<()> {
         // Serialize registration with cache misses so an in-flight lookup cannot
         // repopulate a stale miss after the newly registered fonts become available.
         let mut font_ids = self.font_ids_by_font.write();
-        let result = self.platform_text_system.add_fonts(fonts);
+        let result = self
+            .platform_text_system
+            .add_fonts(fonts.into_iter().collect());
         font_ids.clear();
         result
     }
