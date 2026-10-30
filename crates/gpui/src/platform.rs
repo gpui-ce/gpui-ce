@@ -1,27 +1,79 @@
+use crate::{
+    Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds,
+    DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult, Edges, ExternalDragPayload, Font,
+    FontId, FontMetrics, ForegroundExecutor, GlyphAtlasEntry, GlyphId, GpuSpecs, ImageSource,
+    InlineLayout, InlineLayoutRequest, Keymap, LineLayout, Pixels, PlatformGestures, PlatformInput,
+    Point, PreparedRasterStyle, Priority, RasterStyleRequest, RasterizedGlyph,
+    RasterizedGlyphFormat, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams,
+    Scene, SharedString, Size, SvgRenderer, SystemWindowTab, Task, TextLayoutRequest,
+    ValidatedRasterizedGlyph, Window, WindowControlArea, hash, point, px, util::FluentBuilder,
+};
+use anyhow::{Context as _, Result};
+use async_task::Runnable;
+use collections::FxHashMap;
+use futures::channel::oneshot;
+use image::{AnimationDecoder as _, DynamicImage, Frame, codecs::gif::GifDecoder};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use scheduler::Instant;
+use schemars::JsonSchema;
+use seahash::SeaHasher;
+use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
+use std::{
+    borrow::Cow,
+    ffi::OsString,
+    fmt::{self, Debug},
+    hash::{Hash, Hasher},
+    io::Cursor,
+    ops::{self, Range},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+use strum::EnumIter;
+use uuid::Uuid;
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use anyhow::bail;
+#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+use image::RgbaImage;
+
 mod app_menu;
 mod keyboard;
 mod keystroke;
+/// Types for configuring parent-anchored popup windows such as menus, dropdowns and tooltips.
+pub mod popup;
 
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 #[expect(missing_docs)]
 pub mod layer_shell;
-
-/// Types for configuring parent-anchored popup windows such as menus, dropdowns and tooltips.
-pub mod popup;
-
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
-mod threaded_dispatcher;
-
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
-mod test;
-
-#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
-mod visual_test;
-
 #[cfg(all(feature = "screen-capture", target_os = "windows"))]
 pub mod screen_capture;
+#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+mod test;
+#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+mod threaded_dispatcher;
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+mod visual_test;
 #[cfg(target_os = "windows")]
 mod windows_screen_capture;
+
+pub use app_menu::*;
+pub use keyboard::*;
+pub use keystroke::*;
+pub use scheduler::RunnableMeta;
+
+#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+pub(crate) use test::*;
+#[cfg(any(test, feature = "test-support"))]
+pub use test::{TestDispatcher, TestScreenCaptureSource, TestScreenCaptureStream};
+#[cfg(any(test, feature = "test-support"))]
+pub use tests::TestTextSystem;
+#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
+pub use threaded_dispatcher::ThreadedDispatcher;
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+pub use visual_test::VisualTestPlatform;
 #[cfg(target_os = "windows")]
 pub use windows_screen_capture::WindowsScreenCaptureFrame;
 
@@ -39,69 +91,6 @@ pub(crate) type PlatformScreenCaptureFrame = core_video::image_buffer::CVImageBu
 // cross-platform API well-formed for enabled-but-unsupported targets; source enumeration simply
 // yields no platform sources there.
 pub(crate) type PlatformScreenCaptureFrame = ();
-
-use crate::util::FluentBuilder;
-use crate::{
-    Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds,
-    DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult, Edges, ExternalDragPayload, Font,
-    FontId, FontMetrics, ForegroundExecutor, GlyphAtlasEntry, GlyphId, GpuSpecs, ImageSource,
-    InlineLayout, InlineLayoutRequest, Keymap, LineLayout, Pixels, PlatformGestures, PlatformInput,
-    Point, PreparedRasterStyle, Priority, RasterStyleRequest, RasterizedGlyph,
-    RasterizedGlyphFormat, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams,
-    Scene, SharedString, Size, SvgRenderer, SystemWindowTab, Task, TextLayoutRequest,
-    ValidatedRasterizedGlyph, Window, WindowControlArea, hash, point, px,
-};
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-use anyhow::bail;
-use anyhow::{Context as _, Result};
-use async_task::Runnable;
-use collections::FxHashMap;
-use futures::channel::oneshot;
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
-use image::RgbaImage;
-use image::codecs::gif::GifDecoder;
-use image::{AnimationDecoder as _, DynamicImage, Frame};
-use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use scheduler::Instant;
-pub use scheduler::RunnableMeta;
-use schemars::JsonSchema;
-use seahash::SeaHasher;
-use serde::{Deserialize, Serialize};
-use smallvec::SmallVec;
-use std::borrow::Cow;
-use std::hash::{Hash, Hasher};
-use std::io::Cursor;
-use std::ops;
-use std::time::Duration;
-use std::{
-    ffi::OsString,
-    fmt::{self, Debug},
-    ops::Range,
-    path::{Path, PathBuf},
-    rc::Rc,
-    sync::Arc,
-};
-use strum::EnumIter;
-use uuid::Uuid;
-
-pub use app_menu::*;
-pub use keyboard::*;
-pub use keystroke::*;
-
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
-pub(crate) use test::*;
-
-#[cfg(any(test, feature = "test-support"))]
-pub use test::{TestDispatcher, TestScreenCaptureSource, TestScreenCaptureStream};
-
-#[cfg(any(test, feature = "test-support"))]
-pub use tests::TestTextSystem;
-
-#[cfg(any(test, feature = "test-support", feature = "bench-support"))]
-pub use threaded_dispatcher::ThreadedDispatcher;
-
-#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
-pub use visual_test::VisualTestPlatform;
 
 // TODO(jk): return an enum instead of a string
 /// Return which compositor we're guessing we'll use.
