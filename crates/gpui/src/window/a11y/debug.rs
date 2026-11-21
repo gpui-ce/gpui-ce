@@ -71,6 +71,24 @@ pub(crate) struct A11yDebug {
 }
 
 impl A11yDebug {
+    /// A string representation of the current time, ideally rounded to milliseconds
+    fn now_ms_string() -> String {
+        let mut now = jiff::ZonedDateTime::now();
+        // round to fractional milliseconds, default precision is nanoseconds
+        let now = match now.round(jiff::Unit::Millisecond) {
+            Ok(rounded) => rounded,
+            // Theoretically fallible depending on internal math, but in practice this shouldn't happen for rounding `now`.
+            // https://docs.rs/jiff/latest/jiff/struct.ZonedDateTime.html#errors-9
+            Err(err) => {
+                log::warn!(target: "gpui::a11y::debug::now_ms_string", "failed to round timestamp to milliseconds: {err:?}");
+                now
+            }
+        };
+        // Now as an RFC 3339 and ISO 8601 date-time stamp
+        // https://docs.rs/jiff/latest/jiff/fmt/strtime/index.html#conversion-specifications
+        now.strftime("%Y-%m-%dT%H:%M:%S.%f").to_string()
+    }
+
     pub(crate) fn capture(
         &mut self,
         update: &TreeUpdate,
@@ -85,8 +103,9 @@ impl A11yDebug {
         self.last_gpui_focus = gpui_focus;
         self.last_active_descendant = active_descendant;
         self.frame_number += 1;
+        let rendered_at = Self::now_ms_string();
         self.last_frame = Some(CapturedFrame {
-            rendered_at: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
+            rendered_at,
             frame_number: self.frame_number,
             window_title: window_title.cloned(),
             node_count: update.nodes.len(),
