@@ -3,8 +3,7 @@ use async_task::Runnable;
 use futures::channel::oneshot;
 use scheduler::Instant;
 use scheduler::{
-    Clock, LocalExecutor, Priority, Scheduler, SessionId, Task, TestScheduler, Timer,
-    spawn_dedicated_thread,
+    Clock, LocalExecutor, Priority, Scheduler, SessionId, Task, Timer, spawn_dedicated_thread,
 };
 #[cfg(not(target_family = "wasm"))]
 use std::task::{Context, Poll};
@@ -168,7 +167,8 @@ impl Scheduler for PlatformScheduler {
         spawn_dedicated_thread(session_id, self, move |executor| f(executor))
     }
 
-    fn as_test(&self) -> Option<&TestScheduler> {
+    #[cfg(any(test, feature = "test-support"))]
+    fn as_test(&self) -> Option<&scheduler::TestScheduler> {
         None
     }
 }
