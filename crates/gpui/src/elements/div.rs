@@ -28,8 +28,8 @@ use crate::{
     MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent,
     MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels, Point,
     PointerChangeCause, Render, ScrollWheelEvent, SharedString, Size, Style, StyleRefinement,
-    StyleTransitionContext, StyleTransitionState, StyleTransitions, Styled, Task, TooltipId,
-    Visibility, Window, WindowControlArea, context::*, point, px, size,
+    StyleScope, StyleTransitionContext, StyleTransitionState, StyleTransitions, Styled, Task,
+    TooltipId, Visibility, Window, WindowControlArea, context::*, point, px, size,
 };
 use collections::HashMap;
 use gpui_util::ResultExt;
@@ -1121,21 +1121,59 @@ pub trait InteractiveElement: Sized {
     /// # use gpui::{div, prelude::*, rgb};
     /// let button = div()
     ///     .bg(rgb(0x2563eb))
+    ///     .hover_style_scoped(StyleScope::None, |style| style.bg(rgb(0x1d4ed8)));
+    /// ```
+    fn hover_style_scoped(
+        mut self,
+        scope: StyleScope,
+        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    ) -> Self {
+        match scope {
+            StyleScope::None => {
+                debug_assert!(
+                    self.interactivity().hover_style.is_none(),
+                    "hover_style (StyleScope::None) already set, property will be overwritten"
+                );
+                self.interactivity().hover_style = Some(Box::new(f(StyleRefinement::default())));
+            }
+            StyleScope::Group(group) => {
+                debug_assert!(
+                    self.interactivity().group_hover_style.is_none(),
+                    "hover_style (StyleScope::Group) already set, property will be overwritten"
+                );
+                self.interactivity().group_hover_style = Some(GroupStyle {
+                    group,
+                    style: Box::new(f(StyleRefinement::default())),
+                });
+            }
+        }
+        self
+    }
+
+    /// Applies `f`'s style to this element while the pointer is over it.
+    ///
+    /// The style applies only while the element is hovered, not during a drag, and not after touch input. Hover
+    /// is recalculated each frame, so the style follows the pointer without any state in your code.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use gpui::{div, prelude::*, rgb};
+    /// let button = div()
+    ///     .bg(rgb(0x2563eb))
     ///     .hover_style(|style| style.bg(rgb(0x1d4ed8)));
     /// ```
+    ///
+    /// Apply the given style to this element when the mouse hovers over it.
+    /// Shorthand wrapper for `hover_style_scoped(None, ..)`.
     fn hover_style(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
-        debug_assert!(
-            self.interactivity().hover_style.is_none(),
-            "hover style already set"
-        );
-        self.interactivity().hover_style = Some(Box::new(f(StyleRefinement::default())));
-        self
+        self.hover_style_scoped(StyleScope::None, f)
     }
 
     /// Apply the given style to this element when the mouse hovers over it
     #[deprecated(note = "Use InteractiveElement::hover_style instead.")]
     fn hover(self, style: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
-        self.hover_style(style)
+        self.hover_style_scoped(StyleScope::None, style)
     }
 
     /// Applies `f`'s style to this element while the nearest enclosing ancestor in `group_name`
@@ -1143,16 +1181,14 @@ pub trait InteractiveElement: Sized {
     ///
     /// Set the group with [`group`](Self::group) on an ancestor. This element does not need to
     /// call `group` itself. The style does not apply during a drag or after touch input.
+    ///
+    /// Shorthand wrapper for `hover_style_scoped(StyleScope::Group(group), ..)`.
     fn group_hover_style(
         mut self,
         group_name: impl Into<SharedString>,
         f: impl FnOnce(StyleRefinement) -> StyleRefinement,
     ) -> Self {
-        self.interactivity().group_hover_style = Some(GroupStyle {
-            group: group_name.into(),
-            style: Box::new(f(StyleRefinement::default())),
-        });
-        self
+        self.hover_style_scoped(StyleScope::Group(group_name.into()), f)
     }
 
     /// Apply the given style to this element when the mouse hovers over a group member
@@ -1162,7 +1198,7 @@ pub trait InteractiveElement: Sized {
         group_name: impl Into<SharedString>,
         style: impl FnOnce(StyleRefinement) -> StyleRefinement,
     ) -> Self {
-        self.group_hover_style(group_name, style)
+        self.hover_style_scoped(StyleScope::Group(group_name.into()), style)
     }
 
     /// Runs `listener` when `button` is pressed over this element, during the bubble phase.
@@ -2088,18 +2124,52 @@ pub trait StatefulInteractiveElement: InteractiveElement {
     ///
     /// The style applies after a press that started on the element and until the button is released. It does not apply
     /// after keyboard input.
+    fn active_style_scoped(
+        mut self,
+        scope: StyleScope,
+        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
+    ) -> Self {
+        match scope {
+            StyleScope::None => {
+                debug_assert!(
+                    self.interactivity().active_style.is_none(),
+                    "active_style (StyleScope::None) already set, property will be overwritten"
+                );
+                self.interactivity().active_style = Some(Box::new(f(StyleRefinement::default())));
+            }
+            StyleScope::Group(group) => {
+                debug_assert!(
+                    self.interactivity().group_active_style.is_none(),
+                    "active_style (StyleScope::Group) already set, property will be overwritten"
+                );
+                self.interactivity().group_active_style = Some(GroupStyle {
+                    group,
+                    style: Box::new(f(StyleRefinement::default())),
+                });
+            }
+        }
+        self
+    }
+
+    /// Applies `f`'s style while the mouse button is held down on this element.
+    ///
+    /// The style applies after a press that started on the element and until the button is released. It does not apply
+    /// after keyboard input.
+    ///
+    /// Shorthand wrapper for `active_style_scoped(StyleScope::None, ..)`.
     fn active_style(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
     where
         Self: Sized,
     {
-        self.interactivity().active_style = Some(Box::new(f(StyleRefinement::default())));
-        self
+        self.active_style_scoped(StyleScope::None, f)
     }
 
     /// Set the given styles to be applied when this element is active.
-    #[deprecated(note = "Use StatefulInteractiveElement::active_style instead.")]
+    #[deprecated(
+        note = "will be removed when 1.0.0 is released, active_style or active_style_scoped"
+    )]
     fn active(self, style: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
-        self.active_style(style)
+        self.active_style_scoped(StyleScope::None, style)
     }
 
     /// Applies `f`'s style while the mouse button is held down on the nearest enclosing ancestor
@@ -2107,6 +2177,8 @@ pub trait StatefulInteractiveElement: InteractiveElement {
     ///
     /// Set the group with [`group`](InteractiveElement::group) on an ancestor. This element does
     /// not need to call `group` itself.
+    ///
+    /// Shorthand wrapper for `active_style_scoped(StyleScope::Group(group), ..)`.
     fn group_active_style(
         mut self,
         group_name: impl Into<SharedString>,
@@ -2115,21 +2187,19 @@ pub trait StatefulInteractiveElement: InteractiveElement {
     where
         Self: Sized,
     {
-        self.interactivity().group_active_style = Some(GroupStyle {
-            group: group_name.into(),
-            style: Box::new(f(StyleRefinement::default())),
-        });
-        self
+        self.active_style_scoped(StyleScope::Group(group_name.into()), f)
     }
 
     /// Set the given styles to be applied when this element's group is active.
-    #[deprecated(note = "Use StatefulInteractiveElement::group_active_style instead.")]
+    #[deprecated(
+        note = "will be removed when 1.0.0 is released, use group_active_style or active_style_scoped"
+    )]
     fn group_active(
         self,
         group_name: impl Into<SharedString>,
         style: impl FnOnce(StyleRefinement) -> StyleRefinement,
     ) -> Self {
-        self.group_active_style(group_name, style)
+        self.active_style_scoped(StyleScope::Group(group_name.into()), style)
     }
 
     /// Runs `listener` when this element is clicked, or activated from the keyboard.
