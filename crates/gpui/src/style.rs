@@ -460,6 +460,15 @@ pub enum LayoutDirection {
     Auto,
 }
 
+/// Named enum for scoping style changes.
+#[derive(Clone, Debug)]
+pub enum StyleScope {
+    /// The style will only be applied for this element.
+    None,
+    /// The style will be applied when an ancestor (or self) assigned the same group is triggered.
+    Group(SharedString),
+}
+
 /// An element direction after inheritance and automatic detection have been resolved.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
