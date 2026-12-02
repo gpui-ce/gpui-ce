@@ -917,9 +917,22 @@ impl TextLayout {
         known_dimensions: Size<Option<Pixels>>,
         available_space: Size<crate::AvailableSpace>,
     ) -> Option<Pixels> {
+        Self::resolve_width(known_dimensions, available_space, None)
+    }
+
+    /// Resolves a width from the known or available width.
+    ///
+    /// The known width wins. Otherwise a definite available width is used, a min-content
+    /// probe yields `min_content`, and a max-content probe yields `None`.
+    fn resolve_width(
+        known_dimensions: Size<Option<Pixels>>,
+        available_space: Size<crate::AvailableSpace>,
+        min_content: Option<Pixels>,
+    ) -> Option<Pixels> {
         known_dimensions.width.or(match available_space.width {
             crate::AvailableSpace::Definite(width) => Some(width),
-            crate::AvailableSpace::MinContent | crate::AvailableSpace::MaxContent => None,
+            crate::AvailableSpace::MinContent => min_content,
+            crate::AvailableSpace::MaxContent => None,
         })
     }
 
