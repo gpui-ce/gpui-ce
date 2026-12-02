@@ -179,7 +179,8 @@ impl EditableTextState {
         }
     }
 
-    /// Returns the current contents of the [`storage`] as a string slice.
+    /// Returns the current contents of the [`storage`](crate::editable_text::UnicodeTextStorage)
+    /// as a string slice.
     pub fn as_str(&self) -> &str {
         self.storage.content_utf8()
     }

@@ -13,7 +13,20 @@
 //! - a single-line mode where Enter does nothing; see [`text_input`]
 //! - exposing its text and selection to accessibility APIs while an assistive technology is active
 //!
-//! For all input actions, see documentation in the [`actions`] module.
+//! For all input actions, see documentation in the [`actions`] module. Typed characters arrive
+//! through the platform input handler automatically, while editing commands (Backspace, Delete,
+//! navigation, selection, clipboard, and Undo/Redo) dispatch as GPUI actions scoped to
+//! [`actions::DEFAULT_INPUT_CONTEXT`]. Register the default bindings once at app startup before
+//! opening windows:
+//!
+//! ```
+//! # use gpui::App;
+//! use gpui_ce_elements::editable_text::actions::{DEFAULT_INPUT_CONTEXT, default_bindings};
+//!
+//! # fn setup(cx: &mut App) {
+//! cx.bind_keys(default_bindings().as_keybindings(Some(DEFAULT_INPUT_CONTEXT)));
+//! # }
+//! ```
 //!
 //! Editable text elements use [`String`] by default (see [`StringStorage`]).
 //! A standard library string is not ideal for a large document. For those documents, implement
@@ -22,6 +35,28 @@
 //! Unlike other elements, editable text owns its [`FocusHandle`](gpui::FocusHandle) internally.
 //! The field must be focusable before a user can interact with it, and
 //! [`Interactivity`](gpui::Interactivity) cannot provide that handle on its own.
+//!
+//! You only need to create or attach an [`EditableTextState`] handle with
+//! [`EditableTextElement::state`] when you want to pre-fill a value or read and mutate the buffer
+//! from surrounding view code; otherwise passing a stable element ID lets the window retain the
+//! state automatically while that ID remains mounted.
+//!
+//! ### Programmatic editing, read-only mode, and IME composition
+//!
+//! Read the current text with [`EditableTextState::as_str`] and replace it from application code
+//! with [`EditableTextState::emplace`] (which moves the caret to the end, records an undo entry,
+//! emits [`TextChanged`], and notifies the entity). Programmatic caret and selection methods —
+//! [`EditableTextState::move_to`], [`EditableTextState::select_to`],
+//! [`EditableTextState::select_document`], and [`EditableTextState::select_linear`] — take
+//! **UTF-8 byte offsets** into `as_str`, clamping offsets past the end.
+//!
+//! Calling [`EditableTextElement::accepts_input`]`(false)` makes the field read-only: typing,
+//! paste, cut, delete, pointer focus and selection, and IME registration are disabled, while
+//! programmatic focus, arrow navigation, copy, and undo/redo remain active.
+//!
+//! During IME composition (such as kana-to-kanji or dead-key accents), `EditableTextState`
+//! suppresses per-keystroke undo entries while a marked range is active so committing the
+//! composition records cleanly on the undo stack.
 //!
 //! ### Usage Samples
 //!

@@ -66,7 +66,7 @@ pub fn text_area(id: impl Into<ElementId>) -> EditableTextElement {
 ///
 /// Create one with [`text_input`] for a single line, with [`text_area`] for
 /// several lines, or with [`editable_text`]. Style it with the usual
-/// [`Styled`](gpui::Styled) methods. The element's text lives in an
+/// [`Styled`] methods. The element's text lives in an
 /// [`EditableTextState`], which the element finds through its id, or which you
 /// attach with [`EditableTextElement::state`]. See the
 /// [module documentation](crate::editable_text) for examples.
@@ -158,7 +158,7 @@ impl EditableTextElement {
 
     /// Sets the color of the placeholder text, which is shown while the text is empty.
     ///
-    /// Cannot be refined via [`StyleRefinement`](gpui::StyleRefinement) due to limitations in the fields of [`Style`](gpui::Style).
+    /// Cannot be refined via [`StyleRefinement`] due to limitations in the fields of [`Style`].
     pub fn placeholder_color(mut self, color: impl IntoColor<Hsla>) -> Self {
         self.colors.placeholder = color.into_color();
         self
@@ -166,7 +166,7 @@ impl EditableTextElement {
 
     /// Sets the color of the box behind selected text.
     ///
-    /// Cannot be refined via [`StyleRefinement`](gpui::StyleRefinement) due to limitations in the fields of [`Style`](gpui::Style).
+    /// Cannot be refined via [`StyleRefinement`] due to limitations in the fields of [`Style`].
     pub fn selection_color(mut self, color: Hsla) -> Self {
         self.colors.selection = color;
         self
@@ -174,7 +174,7 @@ impl EditableTextElement {
 
     /// Sets the color of the caret.
     ///
-    /// Cannot be refined via [`StyleRefinement`](gpui::StyleRefinement) due to limitations in the fields of [`Style`](gpui::Style).
+    /// Cannot be refined via [`StyleRefinement`] due to limitations in the fields of [`Style`].
     pub fn caret_color(mut self, color: Hsla) -> Self {
         self.colors.caret = color;
         self
@@ -183,7 +183,7 @@ impl EditableTextElement {
     /// Sets the color of the underline under text that an input method editor
     /// (IME) is composing, such as Chinese, Japanese or Korean input.
     ///
-    /// Cannot be refined via [`StyleRefinement`](gpui::StyleRefinement) due to limitations in the fields of [`Style`](gpui::Style).
+    /// Cannot be refined via [`StyleRefinement`] due to limitations in the fields of [`Style`].
     pub fn marked_color(mut self, color: Hsla) -> Self {
         self.colors.ime_underline = color;
         self

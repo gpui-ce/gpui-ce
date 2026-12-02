@@ -1,196 +1,35 @@
 # Accept text input
 
-The `gpui_ce_elements` crate provides `editable_text::text_input`
-for single-line fields and `editable_text::text_area`
-for multi-line editors. Both render an `EditableTextElement` backed by an
-`EditableTextState` entity that owns the text buffer, selection, undo history,
-IME composition range, and [`FocusHandle`](gpui::FocusHandle).
+GPUI supports text input at two layers: ready-made editable text elements in
+the `gpui_ce_elements` crate, and a low-level
+[`EntityInputHandler`](gpui::EntityInputHandler) protocol in `gpui` for custom
+editors.
 
-## Hold state and install editing bindings
+## Ready-made fields in `gpui_ce_elements`
 
-Create `EditableTextState` once when constructing your view and pass a weak
-handle (`state.downgrade()`) plus a stable element ID to `text_input`:
+For standard single-line and multi-line inputs, use
+`gpui_ce_elements::editable_text::text_input` and `text_area`. Both render an
+`EditableTextElement` backed by an `EditableTextState` entity that manages text
+storage, selection, undo history, IME composition, and focus.
 
-```rust
-# use gpui::{AppContext as _, Context, Entity, Window, div, prelude::*};
-# use gpui_ce_elements::editable_text::{EditableTextState, StringStorage, text_input};
-# struct Profile { name: Entity<EditableTextState> }
-# impl Profile {
-fn new(cx: &mut Context<Self>) -> Self {
-    let name = cx.new(|cx| EditableTextState::new(StringStorage::from("Ada"), cx));
-    Self { name }
-}
-# }
-# impl Render for Profile {
-#     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-div().child(text_input("name").state(self.name.downgrade()))
-#     }
-# }
-```
+Passing a weak state handle via `.state(...)` is optional: only create or
+attach an `EditableTextState` when you need to pre-fill a value or read and
+mutate the buffer from view code. Otherwise, a stable element ID is enough for
+the window to retain the field's state across frames. Register the default
+editing keybindings (`actions::default_bindings()` under
+`actions::DEFAULT_INPUT_CONTEXT`) once at app startup so navigation, deletion,
+clipboard, and undo/redo actions work out of the box.
 
-If surrounding code never reads or mutates the buffer directly, omit `.state(...)`
-(or call `EditableTextState::use_keyed` / `use_keyed_init` during `render`) so
-the window retains the state entity under the element's ID for as long as that
-ID remains mounted. `StringStorage` wraps a `String` for everyday forms;
-implement `UnicodeTextStorage` over a rope when editing large documents so
-`len_utf16` does not scan the full string.
-
-Typed characters arrive through the platform input handler automatically, while
-Backspace, Delete, arrow navigation, selection, clipboard commands, and
-Undo/Redo dispatch as GPUI actions scoped to `DEFAULT_INPUT_CONTEXT`
-(`"EditableText"`). Register the default editing keymap once at startup before
-opening windows:
-
-```rust
-# use gpui::App;
-use gpui_ce_elements::editable_text::actions::{DEFAULT_INPUT_CONTEXT, default_bindings};
-
-# fn setup(cx: &mut App) {
-cx.bind_keys(default_bindings().as_keybindings(Some(DEFAULT_INPUT_CONTEXT)));
-# }
-```
-
-Always pass `Some(DEFAULT_INPUT_CONTEXT)` so editing bindings activate only
-while a text field lies on the focus path (`secondary` in those bindings maps to
-`Cmd` on macOS and `Ctrl` elsewhere).
-
-## Read, replace, subscribe, and submit
-
-Read the current string with `EditableTextState::as_str`. Replace it from
-application code with `EditableTextState::emplace`, which swaps the buffer,
-moves the caret to the end, pushes an undo entry, emits `TextChanged`, and
-notifies the entity (bypassing `accepts_input(false)` and single-line newline
-stripping). Programmatic caret and selection methods—`move_to`, `select_to`,
-`select_document`, and `select_linear`—take **UTF-8 byte offsets** into
-`as_str`, clamping offsets past the end.
-
-Subscribe to `TextChanged` with `cx.subscribe` and store the
-[`Subscription`](gpui::Subscription) on your view. Because `TextChanged` fires
-after each edit (including intermediate IME composition steps) and carries no
-payload, read `as_str` inside the callback and guard against recursion if you
-call `emplace` in response.
-
-On a single-line `text_input`, both `Enter` and `Tab` call `cx.propagate()`,
-letting an enclosing form handle submission and focus traversal. (`Escape`
-collapses the selection and blurs the field.) On a multi-line `text_area`,
-`Enter` inserts `\n`, `Tab` inserts `\t`, and `Up`/`Down` move across wrapped
-visual lines:
-
-```standalone_crate
-use gpui::{
-    AppContext as _, Context, Entity, Focusable, KeyBinding, Subscription, TestApp, Window,
-    actions, div, prelude::*, px,
-};
-use gpui_ce_elements::editable_text::{
-    EditableTextState, StringStorage, TextChanged,
-    actions::{DEFAULT_INPUT_CONTEXT, default_bindings},
-    text_input,
-};
-
-actions!(text_input_submit, [Submit]);
-
-struct SignUp {
-    name: Entity<EditableTextState>,
-    submitted: Vec<String>,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl SignUp {
-    fn new(cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| EditableTextState::new(StringStorage::default(), cx));
-        let subscription = cx.subscribe(&name, |_, _, _: &TextChanged, cx| cx.notify());
-        Self {
-            name,
-            submitted: Vec::new(),
-            _subscriptions: vec![subscription],
-        }
-    }
-
-    fn submit(&mut self, _: &Submit, _window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.name.read(cx).as_str().trim().to_string();
-        if !name.is_empty() {
-            self.submitted.push(name);
-            self.name.update(cx, |state, cx| state.emplace("", cx));
-        }
-        cx.notify();
-    }
-}
-
-impl Render for SignUp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .key_context("SignUp")
-            .on_action(cx.listener(Self::submit))
-            .child(
-                text_input("name")
-                    .state(self.name.downgrade())
-                    .placeholder("Your name")
-                    .placeholder_color(gpui::rgb(0x8a8a8a))
-                    .caret_blink_interval_500ms()
-                    .w(px(240.))
-                    .px_3()
-                    .py_2()
-                    .border_1()
-                    .rounded_md(),
-            )
-    }
-}
-
-let mut app = TestApp::new();
-app.update(|cx| {
-    cx.bind_keys(default_bindings().as_keybindings(Some(DEFAULT_INPUT_CONTEXT)));
-    cx.bind_keys([KeyBinding::new("enter", Submit, Some("SignUp"))]);
-});
-
-let mut window = app.open_window(|_, cx| SignUp::new(cx));
-window.update(|form, window, cx| {
-    let focus = form.name.focus_handle(cx);
-    window.focus(&focus, cx);
-});
-
-window.simulate_input("Ada");
-window.simulate_keystrokes("enter");
-
-assert_eq!(window.read(|form, _| form.submitted.clone()), ["Ada"]);
-assert_eq!(window.read(|form, cx| form.name.read(cx).as_str().to_string()), "");
-
-window.simulate_keystrokes("secondary-z");
-assert_eq!(window.read(|form, cx| form.name.read(cx).as_str().to_string()), "Ada");
-```
-
-## Field styling, read-only mode, and IME composition
-
-Alongside [`Styled`](gpui::Styled) box and typography methods, editable fields
-expose field-specific setters:
-
-* `placeholder` and `placeholder_color` style the hint shown when storage is
-  empty.
-* `caret_color`, `caret_w` (default `2px`), `caret_h` (default `relative(1.)` of
-  line height), and `caret_blink_interval_500ms` configure the cursor (blinking
-  is off until an interval is set).
-* `selection_color` and `marked_color` color the selection highlight and the
-  underline drawn beneath active IME pre-edit text.
-* `accepts_input(false)` makes the field read-only: typing, paste, cut, delete,
-  pointer focus/selection, and IME registration are disabled, while programmatic
-  focus (`window.focus`), arrow navigation, Copy, Undo/Redo, and single-line
-  `Enter`/`Tab` propagation remain active.
-
-Neither `text_input` nor `text_area` sets overflow clipping automatically: add
-`whitespace_nowrap().overflow_x_scroll()` on single-line inputs that can exceed
-their width, and pair `text_area` with a bounded height and
-`overflow_y_scroll()`.
-
-During IME composition (such as Japanese kana-to-kanji or dead-key accents),
-the platform calls `replace_and_mark_text_in_range` for each pre-edit step and
-finishes with `replace_text_in_range` or `unmark_text`. `EditableTextState`
-suppresses per-keystroke undo entries while a marked range is active so
-committing a composition records cleanly on the undo stack.
+See the `gpui_ce_elements::editable_text` module documentation for full usage
+samples, styling options, state management, and action bindings, and the
+[text input example](crate::_documentation::examples::text_input) for a
+complete runnable form.
 
 ## Implement a custom `EntityInputHandler`
 
-When building an editor that cannot use `EditableTextState`, implement
-[`EntityInputHandler`](gpui::EntityInputHandler) on your view and register an
-[`ElementInputHandler`](gpui::ElementInputHandler) with
+When building an editor that cannot use `gpui_ce_elements::editable_text`,
+implement [`EntityInputHandler`](gpui::EntityInputHandler) on your view and
+register an [`ElementInputHandler`](gpui::ElementInputHandler) with
 [`Window::handle_input`](gpui::Window::handle_input) on every paint frame while
 focused.
 
@@ -205,7 +44,7 @@ with [`utf16_to_utf8_offset`](gpui::utf16_to_utf8_offset) and
   exists, or the current `selection` otherwise.
 * In `replace_and_mark_text_in_range`, `new_selected_range` is measured in
   UTF-16 code units *relative to `new_text`*, not from the start of the
-  document—convert it against `new_text` and add the replacement's start byte.
+  document — convert it against `new_text` and add the replacement's start byte.
 
 ```rust
 use std::ops::Range;
