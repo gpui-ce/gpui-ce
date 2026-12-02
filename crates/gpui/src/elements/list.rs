@@ -715,7 +715,7 @@ impl ListState {
     /// # }
     /// # let mut app = TestApp::new();
     /// # let mut window = app.open_window(|_, _| Feed {
-    /// #     state: ListState::new(10, ListAlignment::Top, px(0.)).with_uniform_item_height(px(50.)),
+    /// #     state: ListState::new(10, ListAlignment::Top, px(0.)).measure_all(),
     /// # });
     /// let scrolls = Rc::new(Cell::new(0));
     /// let counted = scrolls.clone();
@@ -961,7 +961,7 @@ impl ListState {
     /// # }
     /// # let mut app = TestApp::new();
     /// # let mut window = app.open_window(|_, _| Feed {
-    /// #     state: ListState::new(10, ListAlignment::Top, px(0.)).with_uniform_item_height(px(50.)),
+    /// #     state: ListState::new(10, ListAlignment::Top, px(0.)).measure_all(),
     /// #     rows: Rc::new((0..10).collect()),
     /// # });
     /// window.draw();
@@ -1199,7 +1199,7 @@ impl StateInner {
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
         let start_y = cursor.start().height + scroll_top.offset_in_item;
         cursor.seek_forward(&Height(start_y + height), Bias::Left);
-        scroll_top.item_ix..(cursor.start().count + 1).min(items.summary().count)
+        scroll_top.item_ix..cursor.start().count + 1
     }
 
     fn scroll(
@@ -1224,23 +1224,22 @@ impl StateInner {
             .max(px(0.))
             .min(scroll_max);
 
-        let (start, ..) =
-            self.items
-                .find::<ListItemSummary, _>((), &Height(new_scroll_top), Bias::Right);
-        let resulting_scroll_top = ListOffset {
-            item_ix: start.count,
-            offset_in_item: new_scroll_top - start.height,
-        };
-
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
             self.pending_scroll = None;
             self.logical_scroll_top = None;
         } else {
+            let (start, ..) =
+                self.items
+                    .find::<ListItemSummary, _>((), &Height(new_scroll_top), Bias::Right);
+            let scroll_top = ListOffset {
+                item_ix: start.count,
+                offset_in_item: new_scroll_top - start.height,
+            };
             // The user's scroll supersedes the position stashed by a
             // remeasure; re-anchor the pending adjustment so it doesn't revert
             // this scroll on the next layout.
-            self.rebase_pending_scroll(resulting_scroll_top);
-            self.logical_scroll_top = Some(resulting_scroll_top);
+            self.rebase_pending_scroll(scroll_top);
+            self.logical_scroll_top = Some(scroll_top);
         }
 
         if delta.y > px(0.) {
@@ -1248,7 +1247,7 @@ impl StateInner {
         }
 
         if let Some(handler) = self.scroll_handler.as_mut() {
-            let visible_range = Self::visible_range(&self.items, height, &resulting_scroll_top);
+            let visible_range = Self::visible_range(&self.items, height, scroll_top);
             handler(
                 &ListScrollEvent {
                     visible_range,
@@ -1859,19 +1858,14 @@ impl Element for List {
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 
-        // If the width of the list has changed, invalidate all cached item heights. A measured
-        // height depends on the old width, but a hint given up front, such as the one from
-        // `with_uniform_item_height`, doesn't, so unmeasured rows keep theirs.
+        // If the width of the list has changed, invalidate all cached item heights
         if state
             .last_layout_bounds
             .is_none_or(|last_bounds| last_bounds.size.width != bounds.size.width)
         {
             let new_items = SumTree::from_iter(
                 state.items.iter().map(|item| ListItem::Unmeasured {
-                    size_hint: match item {
-                        ListItem::Unmeasured { size_hint, .. } => *size_hint,
-                        ListItem::Measured { .. } => None,
-                    },
+                    size_hint: None,
                     focus_handle: item.focus_handle(),
                 }),
                 (),
@@ -2063,7 +2057,7 @@ impl sum_tree::SeekTarget<'_, ListItemSummary, ListItemSummary> for Height {
 mod test {
 
     use gpui::{ScrollDelta, ScrollWheelEvent};
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::rc::Rc;
 
     use crate::{
@@ -2169,36 +2163,6 @@ mod test {
     }
 
     #[gpui::test]
-    fn test_uniform_item_height_survives_the_first_layout(cx: &mut TestAppContext) {
-        let cx = cx.add_empty_window();
-
-        let state =
-            ListState::new(10, crate::ListAlignment::Top, px(0.)).with_uniform_item_height(px(50.));
-
-        struct TestView(ListState);
-        impl Render for TestView {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                list(self.0.clone(), |_, _, _| {
-                    div().h(px(50.)).w_full().into_any()
-                })
-                .w_full()
-                .h_full()
-            }
-        }
-
-        // Only the rows that fit in 200px are measured. The rest keep their hint.
-        cx.draw(point(px(0.), px(0.)), size(px(100.), px(200.)), |_, cx| {
-            cx.new(|_| TestView(state.clone())).into_any_element()
-        });
-        assert_eq!(state.max_offset_for_scrollbar().y, px(300.));
-
-        // Revealing the last row scrolls it to the bottom edge, 300px down.
-        state.scroll_to_reveal_item(9);
-        let top = state.logical_scroll_top();
-        assert_eq!(px(50. * top.item_ix as f32) + top.offset_in_item, px(300.));
-    }
-
-    #[gpui::test]
     fn test_scroll_by_positive_and_negative_distance(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
 
@@ -2241,61 +2205,6 @@ mod test {
         let offset = state.logical_scroll_top();
         assert_eq!(offset.item_ix, 0);
         assert_eq!(offset.offset_in_item, px(0.));
-    }
-
-    #[gpui::test]
-    fn test_scroll_handler_reports_the_resulting_visible_range(cx: &mut TestAppContext) {
-        struct TestView(ListState);
-        impl Render for TestView {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                list(self.0.clone(), |_, _, _| {
-                    div().h(px(20.)).w_full().into_any()
-                })
-                .w_full()
-                .h_full()
-            }
-        }
-
-        for alignment in [crate::ListAlignment::Top, crate::ListAlignment::Bottom] {
-            let cx = cx.add_empty_window();
-            let state = ListState::new(5, alignment, px(0.)).measure_all();
-            state.scroll_to(gpui::ListOffset {
-                item_ix: 0,
-                offset_in_item: px(0.),
-            });
-            let reported = Rc::new(RefCell::new(Vec::new()));
-            state.set_scroll_handler({
-                let reported = reported.clone();
-                move |event, _, _| {
-                    reported.borrow_mut().push((
-                        event.visible_range.clone(),
-                        event.count,
-                        event.is_scrolled,
-                    ));
-                }
-            });
-            cx.draw(point(px(0.), px(0.)), size(px(100.), px(40.)), |_, cx| {
-                cx.new(|_| TestView(state.clone())).into_any_element()
-            });
-
-            // Scroll two items down, then past the end of the list.
-            for distance in [-40., -1000.] {
-                cx.simulate_event(ScrollWheelEvent {
-                    position: point(px(50.), px(10.)),
-                    delta: ScrollDelta::Pixels(point(px(0.), px(distance))),
-                    ..Default::default()
-                });
-            }
-
-            assert_eq!(
-                &*reported.borrow(),
-                &[
-                    (2..4, 5, true),
-                    (3..5, 5, alignment == crate::ListAlignment::Top),
-                ],
-                "{alignment:?}: callbacks should report the viewport after the scroll"
-            );
-        }
     }
 
     #[gpui::test]

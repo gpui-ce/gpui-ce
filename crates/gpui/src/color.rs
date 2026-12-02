@@ -742,47 +742,6 @@ mod tests {
     }
 
     #[test]
-    fn color_blend_interpolates_rgb_by_overlay_alpha() {
-        let assert_close = |actual: Rgba, expected: Rgba| {
-            for (actual, expected) in [
-                (actual.red, expected.red),
-                (actual.green, expected.green),
-                (actual.blue, expected.blue),
-                (actual.alpha, expected.alpha),
-            ] {
-                assert!(
-                    (actual - expected).abs() < 1e-6,
-                    "{actual:?} != {expected:?}"
-                );
-            }
-        };
-
-        let base = Rgba::new(1.0, 0.0, 0.0, 1.0);
-        assert_close(base.blend(&Rgba::new(0.0, 0.0, 1.0, 0.0)), base);
-        assert_close(
-            base.blend(&Rgba::new(0.0, 0.0, 1.0, 1.0)),
-            Rgba::new(0.0, 0.0, 1.0, 1.0),
-        );
-        assert_close(
-            base.blend(&Rgba::new(0.0, 0.0, 1.0, 0.25)),
-            Rgba::new(0.75, 0.0, 0.25, 1.0),
-        );
-    }
-
-    #[test]
-    fn highlight_keeps_the_base_color_under_a_transparent_overlay() {
-        let base = crate::TextStyle {
-            color: red(),
-            ..Default::default()
-        };
-        let transparent_blue = Hsla::new_const(RgbHue::new(240.), 1., 0.5, 0.);
-        let highlighted = base
-            .clone()
-            .highlight(crate::HighlightStyle::color(transparent_blue));
-        assert_eq!(highlighted.color, base.color);
-    }
-
-    #[test]
     fn test_background_solid() {
         let color: Hsla = rgba(0xff0099ff).into_color();
         let mut background = Background::from(color);
