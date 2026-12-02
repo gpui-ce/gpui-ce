@@ -2722,6 +2722,18 @@ impl ParentElement for Div {
     }
 }
 
+/// Returns the size of the box spanning the children's laid-out bounds.
+fn enclosing_size(child_layout_ids: &[LayoutId], window: &mut Window) -> Size<Pixels> {
+    let mut child_min = point(Pixels::MAX, Pixels::MAX);
+    let mut child_max = Point::default();
+    for layout_id in child_layout_ids {
+        let child_bounds = window.layout_bounds(*layout_id);
+        child_min = child_min.min(&child_bounds.origin);
+        child_max = child_max.max(&child_bounds.bottom_right());
+    }
+    (child_max - child_min).into()
+}
+
 impl Element for Div {
     type RequestLayoutState = DivFrameState;
     type PrepaintState = Option<Hitbox>;
@@ -2864,8 +2876,6 @@ impl Element for Div {
             0
         });
 
-        let mut child_min = point(Pixels::MAX, Pixels::MAX);
-        let mut child_max = Point::default();
         if let Some(handle) = self.interactivity.scroll_anchor.as_ref() {
             *handle.last_origin.borrow_mut() = bounds.origin - window.element_offset();
         }
@@ -2882,29 +2892,26 @@ impl Element for Div {
         } else if request_layout.child_layout_ids.is_empty() {
             bounds.size
         } else if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
-            let mut state = scroll_handle.0.borrow_mut();
-            state.child_bounds = Vec::with_capacity(request_layout.child_layout_ids.len());
-            for child_layout_id in &request_layout.child_layout_ids {
-                let child_bounds = window.layout_bounds(*child_layout_id);
-                child_min = child_min.min(&child_bounds.origin);
-                child_max = child_max.max(&child_bounds.bottom_right());
-                state.child_bounds.push(child_bounds);
-                if has_prepaint_listener {
-                    children_bounds.push(child_bounds);
-                }
+            let child_bounds: Vec<_> = request_layout
+                .child_layout_ids
+                .iter()
+                .map(|layout_id| window.layout_bounds(*layout_id))
+                .collect();
+            if has_prepaint_listener {
+                children_bounds.extend_from_slice(&child_bounds);
             }
-            (child_max - child_min).into()
+            scroll_handle.0.borrow_mut().child_bounds = child_bounds;
+            enclosing_size(&request_layout.child_layout_ids, window)
         } else {
-            for child_layout_id in &request_layout.child_layout_ids {
-                let child_bounds = window.layout_bounds(*child_layout_id);
-                child_min = child_min.min(&child_bounds.origin);
-                child_max = child_max.max(&child_bounds.bottom_right());
-
-                if has_prepaint_listener {
-                    children_bounds.push(child_bounds);
-                }
+            if has_prepaint_listener {
+                children_bounds.extend(
+                    request_layout
+                        .child_layout_ids
+                        .iter()
+                        .map(|layout_id| window.layout_bounds(*layout_id)),
+                );
             }
-            (child_max - child_min).into()
+            enclosing_size(&request_layout.child_layout_ids, window)
         };
 
         if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
