@@ -9,8 +9,8 @@ use gpui::{
     HitboxBehavior, Hsla, InteractiveElement, Interactivity, IntoElement, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParagraphDirection, Pixels, Point,
     ShapedText, SharedString, Size, StatefulInteractiveElement, Style, StyleRefinement, Styled,
-    TextAlign, TextLayout, TextLayoutOptions, UnicodeBidi, WeakEntity, Window, accesskit, point,
-    px, relative, size,
+    TextAlign, TextLayout, TextLayoutOptions, TextStyle, UnicodeBidi, WeakEntity, Window,
+    accesskit, point, px, relative, size,
 };
 use palette::IntoColor;
 use smallvec::SmallVec;
@@ -348,7 +348,7 @@ impl Element for EditableTextElement {
 
             let prelayout = PrelayoutState {
                 state: entity.clone(),
-                prev_layout_state: state.layout_data.state,
+                prev_layout_state: state.layout_data.state.clone(),
                 show_placeholder,
                 storage_version: state.version(),
                 text,
@@ -678,6 +678,10 @@ impl PrelayoutState {
         };
 
         let text = self.text.unwrap_or_default();
+        let shaped_text_style = TextStyle {
+            color,
+            ..text_style.clone()
+        };
 
         window.request_measured_layout(
             Default::default(),
@@ -719,10 +723,20 @@ impl PrelayoutState {
                     unicode_bidi,
                 };
 
-                if let Some(size) = self.prev_layout_state.size
-                    && truncation.width.is_none()
-                    && self.storage_version == self.prev_layout_state.last_seen_storage_version
-                    && self.prev_layout_state.options == options
+                let next_layout_state = EditableTextLayoutState {
+                    size: None,
+                    last_seen_storage_version: self.storage_version,
+                    options,
+                    text_style: shaped_text_style.clone(),
+                    source: text.clone(),
+                    font_size,
+                    line_height,
+                    supports_multiline: self.supports_multiline,
+                    accepts_input: self.accepts_input,
+                };
+
+                if truncation.width.is_none()
+                    && let Some(size) = self.prev_layout_state.reusable_size(&next_layout_state)
                 {
                     return size;
                 }
@@ -770,8 +784,7 @@ impl PrelayoutState {
                     scroll_bounds: Bounds::default(),
                     state: EditableTextLayoutState {
                         size: Some(size),
-                        last_seen_storage_version: self.storage_version,
-                        options,
+                        ..next_layout_state
                     },
                     document,
                     line_height,
@@ -1815,6 +1828,65 @@ mod tests {
         assert_eq!(
             input.caret_height.to_pixels(px(20.).into(), px(16.)),
             px(10.)
+        );
+    }
+
+    #[test]
+    fn changing_font_size_invalidates_cached_layout() {
+        struct ResizingTextView {
+            input: Entity<EditableTextState>,
+            font_size: Pixels,
+        }
+
+        impl Render for ResizingTextView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().size_full().child(
+                    text_input("input")
+                        .state(self.input.downgrade())
+                        .text_size(self.font_size),
+                )
+            }
+        }
+
+        let mut cx = HeadlessAppContext::new(Arc::new(TestTextSystem));
+        let window = cx
+            .open_window(size(px(320.0), px(120.0)), |_window, cx| {
+                let input = cx.new(|cx| EditableTextState::new(StringStorage::from("hello"), cx));
+                cx.new(|_| ResizingTextView {
+                    input,
+                    font_size: px(14.0),
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        let initial_size = window
+            .update(&mut cx, |view, _, cx| {
+                view.input.read(cx).layout_data.state.size.unwrap()
+            })
+            .unwrap();
+
+        window
+            .update(&mut cx, |view, _, cx| {
+                view.font_size = px(28.0);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        let resized_size = window
+            .update(&mut cx, |view, _, cx| {
+                view.input.read(cx).layout_data.state.size.unwrap()
+            })
+            .unwrap();
+
+        assert!(
+            resized_size.height > initial_size.height,
+            "expected layout height to grow when font size increased: {initial_size:?} -> {resized_size:?}"
         );
     }
 }
