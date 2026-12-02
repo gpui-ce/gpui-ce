@@ -231,10 +231,7 @@ pub fn rgba_schemar(_generator: &mut schemars::SchemaGenerator) -> schemars::Sch
     })
 }
 
-/// Helpers for changing the alpha of a color.
-///
-/// Implemented for [`Rgba`] and [`Hsla`]. The factors in these methods are clamped to
-/// `0.0..=1.0`.
+/// Convenience methods for blending colors and adjusting alpha.
 pub trait ColorExt {
     /// Performs a `(1 - DstAlpha) + DstAlpha` blend, with custom considerations for DstAlpha <=0 and >=1.
     ///
