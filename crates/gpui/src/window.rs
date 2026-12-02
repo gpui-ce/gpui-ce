@@ -8062,9 +8062,6 @@ impl PaintQuad {
 }
 
 /// Creates a quad with the given parameters.
-///
-/// Deprecated: build a [`PaintQuad`] with [`PaintQuad::new`] and its setters
-/// instead.
 #[deprecated(note = "replaced with builder syntax for PaintQuad")]
 pub fn quad(
     bounds: Bounds<Pixels>,
@@ -8083,17 +8080,12 @@ pub fn quad(
 }
 
 /// Creates a filled quad with the given bounds and background color.
-///
-/// Deprecated: use [`PaintQuad::new`] with [`PaintQuad::background`] instead.
 #[deprecated(note = "replaced with builder syntax for PaintQuad")]
 pub fn fill(bounds: impl Into<Bounds<Pixels>>, background: impl Into<Background>) -> PaintQuad {
     PaintQuad::new(bounds).background(background)
 }
 
 /// Creates a rectangle outline with the given bounds, border color, and a 1px border width
-///
-/// Deprecated: use [`PaintQuad::new`] with [`PaintQuad::border_widths`],
-/// [`PaintQuad::border_color`], and [`PaintQuad::border_style`] instead.
 #[deprecated(note = "replaced with builder syntax for PaintQuad")]
 pub fn outline(
     bounds: impl Into<Bounds<Pixels>>,

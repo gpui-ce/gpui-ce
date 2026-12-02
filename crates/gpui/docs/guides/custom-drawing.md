@@ -78,9 +78,6 @@ window.paint_quad(card);
 # }
 ```
 
-The older free functions [`fill`], [`outline`], and [`quad`] are deprecated; they
-exist only to build the same `PaintQuad`.
-
 `paint_quad` does not clamp oversized corner radii automatically; if a radius
 can exceed half the shorter side, clamp it first with
 [`Corners::clamp_radii_for_quad_size`] so corner arcs do not overlap.
@@ -124,10 +121,10 @@ canvas(
 .size_full();
 ```
 
-[`PathBuilder::build`] returns an error for invalid geometry; its documentation
-lists the conditions. Tessellation happens in `build`, so cache and `.clone()`
-complex [`Path`]s whose geometry does not change between frames rather than
-rebuilding them every paint.
+[`PathBuilder::build`] will return an error if the geometry is invalid; see its
+documentation for the failure conditions. Because tessellation runs inside
+`build`, cache and `.clone()` complex [`Path`]s whose geometry does not change
+between frames instead of rebuilding them on every paint.
 
 ## Paint shadows, images, text, and clipping
 
