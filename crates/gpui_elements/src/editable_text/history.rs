@@ -1,8 +1,5 @@
-use gpui::CaretSelection;
-use std::{
-    ops::Range,
-    time::{Duration, Instant},
-};
+use gpui::{CaretSelection, Instant};
+use std::{ops::Range, time::Duration};
 
 /// The undo stack limit enforced when [`EditableTextHistory::record`] adds an entry.
 /// Recording drops the oldest entry when the stack is already at the limit.
