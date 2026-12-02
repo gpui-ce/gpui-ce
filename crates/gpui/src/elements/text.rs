@@ -900,12 +900,10 @@ impl TextLayout {
     ) -> Option<Pixels> {
         match white_space {
             WhiteSpace::Nowrap => None,
-            WhiteSpace::Normal => known_dimensions.width.or(match available_space.width {
-                crate::AvailableSpace::Definite(width) => Some(width),
-                // Wrap at every opportunity, so the min-content width is the longest unbreakable run.
-                crate::AvailableSpace::MinContent => Some(Pixels::ZERO),
-                crate::AvailableSpace::MaxContent => None,
-            }),
+            // Wrap at every opportunity, so the min-content width is the longest unbreakable run.
+            WhiteSpace::Normal => {
+                Self::resolve_width(known_dimensions, available_space, Some(Pixels::ZERO))
+            }
         }
     }
 
