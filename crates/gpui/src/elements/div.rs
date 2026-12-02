@@ -1889,7 +1889,9 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
-    /// Set the disabled state exposed to assistive technology, using AccessKit's `Disabled` flag.
+    /// Sets the disabled state exposed to assistive technology, mapping to
+    /// [`accesskit::Node::set_disabled`].
+    ///
     /// Use [`InteractiveElement::disabled`] to also suppress event callbacks.
     fn aria_disabled(mut self, disabled: bool) -> Self {
         self.interactivity().aria.disabled = Some(disabled);
@@ -1986,7 +1988,8 @@ pub trait StatefulInteractiveElement: InteractiveElement {
 
     /// Marks this element, typically a dialog, as modal.
     ///
-    /// While it is open, assistive technology treats the rest of the window as inert. It maps to AccessKit's `Modal` flag.
+    /// While it is open, assistive technology treats the rest of the window as inert. Maps to
+    /// [`accesskit::Node::set_modal`].
     fn aria_modal(mut self, modal: bool) -> Self {
         self.interactivity().aria.modal = Some(modal);
         self
