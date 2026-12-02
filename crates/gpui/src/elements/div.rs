@@ -2876,12 +2876,7 @@ impl Element for Div {
         request_layout.contents_in_parent_paragraph = window.current_inline_fragments.is_some();
 
         let content_size = if let Some(inline) = request_layout.standalone_inline() {
-            inline.prepare_layout(
-                bounds,
-                self.interactivity.tracked_scroll_handle.as_ref(),
-                &request_layout.child_layout_ids,
-                window,
-            )
+            inline.prepare_layout(bounds, window)
         } else if request_layout.child_layout_ids.is_empty() {
             bounds.size
         } else {
@@ -2889,27 +2884,23 @@ impl Element for Div {
         };
 
         // Read the children's bounds once, so the scroll handle and the prepaint listener
-        // always observe the same list. Inline layout records its own after placement.
-        let has_standalone_inline = request_layout.standalone_inline().is_some();
+        // always observe the same list.
         let tracked_scroll_handle = self.interactivity.tracked_scroll_handle.as_ref();
-        let mut children_bounds = (!has_standalone_inline
-            && (tracked_scroll_handle.is_some() || self.prepaint_listener.is_some()))
-        .then(|| {
-            request_layout
-                .child_layout_ids
-                .iter()
-                .map(|layout_id| window.layout_bounds(*layout_id))
-                .collect::<Vec<_>>()
-        });
+        let mut children_bounds =
+            (tracked_scroll_handle.is_some() || self.prepaint_listener.is_some()).then(|| {
+                request_layout
+                    .child_layout_ids
+                    .iter()
+                    .map(|layout_id| window.layout_bounds(*layout_id))
+                    .collect::<Vec<_>>()
+            });
         if let Some(scroll_handle) = tracked_scroll_handle {
-            if !has_standalone_inline {
-                let child_bounds = if self.prepaint_listener.is_some() {
-                    children_bounds.clone()
-                } else {
-                    children_bounds.take()
-                };
-                scroll_handle.0.borrow_mut().child_bounds = child_bounds.unwrap_or_default();
-            }
+            let child_bounds = if self.prepaint_listener.is_some() {
+                children_bounds.clone()
+            } else {
+                children_bounds.take()
+            };
+            scroll_handle.0.borrow_mut().child_bounds = child_bounds.unwrap_or_default();
             scroll_handle.scroll_to_active_item();
         }
 
@@ -2975,14 +2966,7 @@ impl Element for Div {
                         });
 
                         if let Some(listener) = self.prepaint_listener.as_ref() {
-                            let children_bounds = children_bounds.unwrap_or_else(|| {
-                                request_layout
-                                    .child_layout_ids
-                                    .iter()
-                                    .map(|layout_id| window.layout_bounds(*layout_id))
-                                    .collect()
-                            });
-                            listener(children_bounds, window, cx);
+                            listener(children_bounds.unwrap_or_default(), window, cx);
                         }
                     });
                 });
