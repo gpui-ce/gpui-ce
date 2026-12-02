@@ -2528,7 +2528,6 @@ dependencies = [
  "waker-fn",
  "wasm-bindgen",
  "web-sys",
- "web-time",
  "windows 0.61.3",
  "windows 0.62.2",
  "windows-capture",
