@@ -102,16 +102,18 @@ parameter type restricts which units make sense there. They all convert into
 | [`relative`] | Fraction of the parent's size on that axis (`relative(0.5)` is `50%`). |
 | [`auto`](crate::auto) | Deferred to the layout algorithm. |
 
-Numbered spacing and sizing methods follow a quarter-rem scale: `p_4()` is
-`1rem`, `gap_2()` is `0.5rem`, and `0p5` steps represent `0.125rem`. See
-[`Styled`] for the full naming scale.
+Numbered spacing and sizing methods scale by [`DEFAULT_SPACING_UNIT`]
+(`0.25rem` per unit): [`p_4`](Styled::p_4) is `1rem`,
+[`gap_2`](Styled::gap_2) is `0.5rem`, and `0p5` steps such as
+[`p_0p5`](Styled::p_0p5) are half a unit (`0.125rem`). At
+[`DEFAULT_REM_SIZE`], each step converts directly to logical pixels; see
+[`Styled#naming-scale`](Styled#naming-scale) for the full scale:
 
 ```rust
-use gpui::{px, rems};
+use gpui::{DEFAULT_REM_SIZE, DEFAULT_SPACING_UNIT, px, rems};
 
-let root_font_size = px(16.);
-assert_eq!(rems(1.).to_pixels(root_font_size), px(16.));
-assert_eq!(rems(0.25).to_pixels(root_font_size), px(4.));
+assert_eq!(rems(1.).to_pixels(DEFAULT_REM_SIZE), px(16.));
+assert_eq!(DEFAULT_SPACING_UNIT.to_pixels(DEFAULT_REM_SIZE), px(4.));
 ```
 
 In the same CSS fashion, [`rems`] is best reserved for typography, spacing, and

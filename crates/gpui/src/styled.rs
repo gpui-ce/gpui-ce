@@ -2,7 +2,7 @@ use crate::{
     self as gpui, AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, CursorStyle,
     DefiniteLength, Display, Edges, Fill, Filter, FlexDirection, FlexWrap, Font, FontFeatures,
     FontStyle, FontWeight, FontWidth, GridPlacement, GridTemplate, GridTemplateMinSize,
-    JustifyContent, LayoutDirection, Length, Pixels, SharedString, StrikethroughStyle,
+    JustifyContent, LayoutDirection, Length, Pixels, Rems, SharedString, StrikethroughStyle,
     StyleRefinement, TextAlign, TextOverflow, TextStyleRefinement, TextTransform, UnderlineStyle,
     UnicodeBidi, VerticalAlign, WhiteSpace, px, relative, rems,
 };
@@ -14,6 +14,14 @@ pub use gpui_macros::{
 use palette::{Hsla, IntoColor};
 use refineable::Refineable;
 const ELLIPSIS: SharedString = SharedString::new_static("…");
+
+/// The base spacing unit used by numbered [`Styled`] helpers (`1` = `0.25rem`,
+/// `4` = `1rem`, and `0p5` = half a unit).
+///
+/// Multiply by [`DEFAULT_REM_SIZE`](crate::DEFAULT_REM_SIZE) (or the window's
+/// current [`Window::rem_size`](crate::Window::rem_size)) to obtain logical
+/// pixels.
+pub const DEFAULT_SPACING_UNIT: Rems = rems(0.25);
 
 /// Sets an element's layout, paint and text properties.
 ///
@@ -58,10 +66,10 @@ const ELLIPSIS: SharedString = SharedString::new_static("…");
 ///
 /// # Naming scale
 ///
-/// Names generally follow Tailwind CSS. Spacing, sizing and radius suffixes use a quarter-rem
-/// scale: `p_4` is 1rem of padding, and `gap_2` is a 0.5rem gap. At
-/// [`DEFAULT_REM_SIZE`](crate::DEFAULT_REM_SIZE), those lengths are 16px and 8px. The common
-/// steps are:
+/// Names generally follow Tailwind CSS. Spacing, sizing and radius suffixes scale by
+/// [`DEFAULT_SPACING_UNIT`] (`0.25rem` per step): `p_4` is 1rem of padding, and `gap_2` is a
+/// 0.5rem gap. At [`DEFAULT_REM_SIZE`](crate::DEFAULT_REM_SIZE), those lengths are 16px and
+/// 8px. The common steps are:
 ///
 /// | Suffix | Length | Pixels at the default rem size |
 /// | --- | --- | --- |
