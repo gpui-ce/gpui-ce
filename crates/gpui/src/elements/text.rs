@@ -890,8 +890,9 @@ impl TextLayoutTruncation {
 impl TextLayout {
     /// Returns the width that text wraps at, or `None` when it doesn't wrap.
     ///
-    /// With [`WhiteSpace::Normal`], this delegates to [`Self::evaluate_alignment_width`].
-    /// With [`WhiteSpace::Nowrap`], this returns `None`.
+    /// With [`WhiteSpace::Normal`], a min-content probe with no known width returns
+    /// `Some(Pixels::ZERO)` so text wraps at every opportunity; otherwise this matches
+    /// [`Self::evaluate_alignment_width`]. With [`WhiteSpace::Nowrap`], this returns `None`.
     pub fn evaluate_wrap_width(
         white_space: &WhiteSpace,
         known_dimensions: Size<Option<Pixels>>,
@@ -899,7 +900,12 @@ impl TextLayout {
     ) -> Option<Pixels> {
         match white_space {
             WhiteSpace::Nowrap => None,
-            WhiteSpace::Normal => Self::evaluate_alignment_width(known_dimensions, available_space),
+            WhiteSpace::Normal => known_dimensions.width.or(match available_space.width {
+                crate::AvailableSpace::Definite(width) => Some(width),
+                // Wrap at every opportunity, so the min-content width is the longest unbreakable run.
+                crate::AvailableSpace::MinContent => Some(Pixels::ZERO),
+                crate::AvailableSpace::MaxContent => None,
+            }),
         }
     }
 
@@ -954,10 +960,11 @@ impl TextLayout {
             _ => resolved_direction.into(),
         };
         let options = TextLayoutOptions {
-            wrap_width: match text_style.white_space {
-                WhiteSpace::Normal => alignment_width,
-                WhiteSpace::Nowrap => None,
-            },
+            wrap_width: Self::evaluate_wrap_width(
+                &text_style.white_space,
+                known_dimensions,
+                available_space,
+            ),
             line_clamp: text_style.line_clamp,
             alignment_width,
             text_align: text_style.text_align,
