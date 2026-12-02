@@ -5592,6 +5592,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn inline_tracked_scroll_matches_prepaint_listener(cx: &mut TestAppContext) {
+        let captured = Rc::new(RefCell::new(Vec::new()));
+        let listener_bounds = captured.clone();
+        let scroll_handle = ScrollHandle::new();
+        let handle = scroll_handle.clone();
+        let window = cx.add_empty_window();
+
+        window.draw(
+            point(px(10.), px(20.)),
+            size(px(160.), px(80.)),
+            move |_, _| {
+                div()
+                    .on_children_prepainted(move |bounds, _, _| {
+                        *listener_bounds.borrow_mut() = bounds;
+                    })
+                    .id("inline-scroll")
+                    .block()
+                    .w(px(160.))
+                    .track_scroll(&handle)
+                    .child("prefix ")
+                    .child(div().inline_flex().size(px(18.)))
+                    .child(" suffix")
+                    .into_any_element()
+            },
+        );
+
+        let captured = captured.borrow();
+        assert_eq!(captured.len(), 3);
+        for (ix, bounds) in captured.iter().enumerate() {
+            assert_eq!(scroll_handle.bounds_for_item(ix), Some(*bounds));
+        }
+        assert_eq!(captured[1].size, size(px(18.), px(18.)));
+    }
+
+    #[gpui::test]
     fn inline_div_places_element_children_in_text_flow(cx: &mut TestAppContext) {
         let placed_children = Rc::new(RefCell::new(Vec::new()));
         let captured_bounds = placed_children.clone();
