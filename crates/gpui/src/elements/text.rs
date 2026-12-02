@@ -2205,6 +2205,84 @@ mod tests {
     const CONTAINER_COLOR: Hsla = hsla(0.72, 0.45, 0.32, 1.0);
     const TEXT_BACKGROUND_COLOR: Hsla = hsla(0.37, 0.65, 0.42, 1.0);
 
+    #[test]
+    fn wrap_width_of_a_min_content_probe_breaks_at_every_opportunity() {
+        let space = |width| Size {
+            width,
+            height: AvailableSpace::MaxContent,
+        };
+        let unknown = Size::default();
+        let wrap_width = |white_space, known: Size<Option<Pixels>>, space| {
+            TextLayout::evaluate_wrap_width(&white_space, known, space)
+        };
+
+        assert_eq!(
+            wrap_width(
+                WhiteSpace::Normal,
+                unknown,
+                space(AvailableSpace::MinContent)
+            ),
+            Some(Pixels::ZERO)
+        );
+        assert_eq!(
+            wrap_width(
+                WhiteSpace::Normal,
+                unknown,
+                space(AvailableSpace::MaxContent)
+            ),
+            None
+        );
+        assert_eq!(
+            wrap_width(
+                WhiteSpace::Normal,
+                unknown,
+                space(AvailableSpace::Definite(px(80.)))
+            ),
+            Some(px(80.))
+        );
+        let known = Size {
+            width: Some(px(50.)),
+            height: None,
+        };
+        assert_eq!(
+            wrap_width(WhiteSpace::Normal, known, space(AvailableSpace::MinContent)),
+            Some(px(50.))
+        );
+        assert_eq!(
+            wrap_width(
+                WhiteSpace::Nowrap,
+                unknown,
+                space(AvailableSpace::MinContent)
+            ),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn text_layout_uses_intrinsic_wrap_width_without_collapsing_measurement(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = cx.add_empty_window();
+
+        cx.draw(Point::default(), size(px(240.), px(100.)), |window, cx| {
+            let layout = TextLayout::default();
+            let text = SharedString::from("Measure these words");
+            let layout_id = layout.layout(text, None, window, cx);
+            window.compute_layout(
+                layout_id,
+                size(AvailableSpace::MinContent, AvailableSpace::MaxContent),
+                cx,
+            );
+
+            let state = layout.0.layout.borrow();
+            let state = state.as_ref().unwrap();
+            assert_eq!(state.options.wrap_width, Some(Pixels::ZERO));
+            assert_eq!(state.options.alignment_width, None);
+            assert!(window.layout_bounds(layout_id).size.width > Pixels::ZERO);
+            div()
+        });
+    }
+
     #[gpui::test]
     fn text_measurement_replaces_state_when_wrap_width_changes(cx: &mut TestAppContext) {
         let cx = cx.add_empty_window();
