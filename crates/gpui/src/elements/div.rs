@@ -75,12 +75,13 @@ const DRAG_THRESHOLD: f64 = 2.;
 pub const DEFAULT_TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
 const HOVERABLE_TOOLTIP_HIDE_DELAY: Duration = Duration::from_millis(500);
 
-/// A style that applies to an element while a named group of elements is hovered, pressed or receives a drag.
+/// A style that applies to a descendant element while a named ancestor group is hovered, pressed,
+/// or receives a drag.
 pub struct GroupStyle {
-    /// The name that links the members of the group. Members must use the same name.
+    /// The group name set on an enclosing ancestor with [`InteractiveElement::group`].
     pub group: SharedString,
 
-    /// The style to apply to the element while the group condition holds.
+    /// The style to apply to the descendant while the ancestor group condition holds.
     pub style: Box<StyleRefinement>,
 }
 
@@ -1021,12 +1022,18 @@ pub trait InteractiveElement: Sized {
         self
     }
 
-    /// Adds this element to a named group, so that group-level styles can react to any member.
+    /// Assigns this element a group name so its descendants can react to its interaction state.
     ///
-    /// Members of the group share a name. Other elements can then use [`group_hover_style`](Self::group_hover_style),
-    /// [`group_active_style`](StatefulInteractiveElement::group_active_style) or [`group_drag_over_style`](Self::group_drag_over_style)
-    /// with that name to style themselves when any member is hovered, pressed or has a dragged value over it.
-    /// The group name must match exactly.
+    /// Descendants can call [`group_hover_style`](Self::group_hover_style),
+    /// [`group_active_style`](StatefulInteractiveElement::group_active_style), or
+    /// [`group_drag_over_style`](Self::group_drag_over_style) with the matching name to style
+    /// themselves while this element is hovered, pressed, or dragged over. Descendants do not
+    /// need to call `group` themselves.
+    ///
+    /// Group names are scoped to this element's subtree rather than the whole window: separate
+    /// subtrees can reuse the same name without interfering, and a nested descendant that uses
+    /// the same group name shadows outer ancestors for elements inside it. Group names must
+    /// match exactly.
     fn group(mut self, group: impl Into<SharedString>) -> Self {
         self.interactivity().group = Some(group.into());
         self
@@ -1119,7 +1126,7 @@ pub trait InteractiveElement: Sized {
 
     /// Applies `f`'s style to this element while the pointer is over it.
     ///
-    /// The style applies only while the element is hovered, not during a drag, and not after keyboard input. Hover
+    /// The style applies only while the element is hovered, not during a drag, and not after touch input. Hover
     /// is recalculated each frame, so the style follows the pointer without any state in your code.
     ///
     /// # Example
@@ -1145,10 +1152,11 @@ pub trait InteractiveElement: Sized {
         self.hover_style(style)
     }
 
-    /// Applies `f`'s style to this element while any member of `group_name` is hovered.
+    /// Applies `f`'s style to this element while the nearest enclosing ancestor in `group_name`
+    /// is hovered.
     ///
-    /// Set the group with [`group`](Self::group) on the parent. The style does not apply during a drag or after
-    /// keyboard input.
+    /// Set the group with [`group`](Self::group) on an ancestor. This element does not need to
+    /// call `group` itself. The style does not apply during a drag or after touch input.
     fn group_hover_style(
         mut self,
         group_name: impl Into<SharedString>,
@@ -1586,11 +1594,12 @@ pub trait InteractiveElement: Sized {
         self
     }
 
-    /// Applies `f`'s style while a value of type `S` is dragged over any member of `group_name`.
+    /// Applies `f`'s style while a value of type `S` is dragged over the nearest enclosing
+    /// ancestor in `group_name`.
     ///
-    /// Set the group with [`group`](Self::group) on the parent. The style applies when the group's hitbox is hovered
-    /// and the styled element has a drop listener for `S` that allows the drag. Any element-wide drop predicate
-    /// must also allow it.
+    /// Set the group with [`group`](Self::group) on an ancestor. The style applies when that
+    /// ancestor's hitbox is hovered and the styled element has a drop listener for `S` that
+    /// allows the drag. Any element-wide drop predicate must also allow it.
     fn group_drag_over_style<S: 'static>(
         mut self,
         group_name: impl Into<SharedString>,
@@ -2104,9 +2113,11 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self.active_style(style)
     }
 
-    /// Applies `f`'s style while the mouse button is held down on any member of `group_name`.
+    /// Applies `f`'s style while the mouse button is held down on the nearest enclosing ancestor
+    /// in `group_name`.
     ///
-    /// Set the group with [`group`](InteractiveElement::group) on the parent.
+    /// Set the group with [`group`](InteractiveElement::group) on an ancestor. This element does
+    /// not need to call `group` itself.
     fn group_active_style(
         mut self,
         group_name: impl Into<SharedString>,
