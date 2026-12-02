@@ -53,6 +53,7 @@ pub mod queue;
 mod resize;
 mod scene;
 mod shared_uri;
+pub mod single_instance;
 mod spring;
 mod style;
 mod style_transitions;
