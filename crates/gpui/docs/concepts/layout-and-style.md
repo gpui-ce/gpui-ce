@@ -1,32 +1,32 @@
 # Layout and style
 
-Styles are the axioms which define the appearance of an element, and the place
-the element will lie. The act of taking those requests or constraints and
-resolving them is layouting.
+Styles define the appearance of an element and how it is sized and positioned
+relative to other elements. Layout resolves those constraints across the element
+tree into concrete screen bounds.
 
 * [`Style`] holds the resolved defaults for an element. Text properties live in
   its [`TextStyle`], which descendants can inherit.
 * [`StyleRefinement`] holds optional overrides. Its fields are `Option`s, so an
   unset field means "keep the inherited or default value".
-* [`Styled`] is the trait that exposes the builder methods. Every element that
-  contains styling implements it, storing a `StyleRefinement`; for interactive
-  elements, usually inside their [`Interactivity`].
+* [`Styled`] is the trait that exposes the builder methods. Every styleable
+  element implements it and stores a `StyleRefinement`; interactive elements
+  hold that refinement inside their [`Interactivity`] struct alongside hover,
+  focus, active, and event state.
 * Rendering a view produces a tree of elements. GPUI merges each element's
   refinement over [`Style`]'s defaults, resolves sizes and positions across the
   tree with [Taffy](https://github.com/DioxusLabs/taffy), and passes the
   resulting bounds in logical pixels (screen-space coordinates) to prepaint and
   paint.
 
-You'll want to head to the [`Styled`] trait documentation for individual method
-definitions. This page is focused on the model itself, and how things fit/work
-together.
+See the [`Styled`] trait documentation for individual method references. This
+page explains the styling model and how layout, inheritance, and paint order
+work together.
 
 ## Styles are method calls
 
 Every type that implements [`Styled`] exposes builder methods named after
-[Tailwind CSS](https://tailwindcss.com) utilities. NOTABLY: GPUI does not run
-a CSS engine; it's syntax sugar over field writes on the element's
-[`StyleRefinement`]:
+[Tailwind CSS](https://tailwindcss.com) utilities. GPUI does not run a CSS
+engine: each method simply writes a field on the element's [`StyleRefinement`]:
 
 ```rust
 # use gpui::{IntoElement, div, prelude::*, rgb};
@@ -42,12 +42,12 @@ div()
 # }
 ```
 
-As in most builder systems, if you write the same property twice, the first
-action will be discarded. Additive methods are rare, and are clearly labeled in
-their documentation. An example is [`Styled::blur`], which appends to the
-filter list, whereas a later [`Styled::filter`] replaces the list wholesale.
+As in most builder APIs, setting the same property twice keeps only the later
+value. Additive methods are *rare* and say so in their documentation, say,
+[`Styled::blur`] appends to the filter list, whereas a later
+[`Styled::filter`] replaces the list wholesale.
 
-This system is extended to interaction states.
+This model extends to interaction states.
 [`hover_style`](InteractiveElement::hover_style) and
 [`active_style`](StatefulInteractiveElement::active_style) take a closure that
 receives a fresh `StyleRefinement` and returns the overrides to apply while the
@@ -66,24 +66,26 @@ div()
 GPUI evaluates these closures once when building the element and merges the
 stored refinement while the state is active.
 
-Groups change who a state style applies to, not what it does. Mark an element
-with [`group`](InteractiveElement::group) and style any member of the same group
-with methods such as [`group_hover_style`](InteractiveElement::group_hover_style)
-or [`group_active_style`](StatefulInteractiveElement::group_active_style). The
-connection is bidirectional: an element can style another member whether that
-member is a descendant, an ancestor, or a sibling. Group names let several
-independent groups coexist in one subtree.
+Groups let descendants react to an ancestor's interaction state. Assign a name
+to a container with [`group`](InteractiveElement::group), then style any
+descendant with [`group_hover_style`](InteractiveElement::group_hover_style),
+[`group_active_style`](StatefulInteractiveElement::group_active_style), or
+[`group_drag_over_style`](InteractiveElement::group_drag_over_style) using that
+exact name. Descendants do not need to call `group` themselves. Because groups
+are scoped to the subtree under that ancestor rather than the whole window,
+separate subtrees can reuse the same name without interfering, and a nested
+element with the same name shadows the outer ancestor inside its own subtree.
 
 ## Inheritance and scope
 
-The properties on text exist within a hierarchy; setting color, font, size,
-weight, line height, or [`rtl`](Styled::rtl) on a container will cascade to
-every descendant that leaves that property unset. In contrast, box properties,
-such as padding, margins, dimensions, backgrounds, and borders, are only
-self-scoped.
+Text properties cascade through the element hierarchy: setting color, font,
+size, weight, line height, or [`rtl`](Styled::rtl) on a container applies to
+every descendant that leaves that property unset. Box properties — such as
+padding, margins, dimensions, backgrounds, and borders — apply only to the
+element they are set on.
 
-Again, the setter documentation will state clearly the scope if the distinction
-isn't clear. When you know a CSS property is inherited, look for the method on
+Each setter's documentation states its scope when the distinction is not
+obvious. When you know a CSS property is inherited, look for the method on
 [`TextStyle`] (or the matching `Styled` method) rather than on [`Style`]
 directly.
 
@@ -100,9 +102,9 @@ parameter type restricts which units make sense there. They all convert into
 | [`relative`] | Fraction of the parent's size on that axis (`relative(0.5)` is `50%`). |
 | [`auto`](crate::auto) | Deferred to the layout algorithm. |
 
-Numbered spacing and sizing follow the quarter-rem scale. `p_4()` is `1rem`,
-`gap_2()` is `0.5rem`, and `0p5` steps represent `0.125rem`. Direct yourself
-to the [`Styled`] trait, as you'll find there the full naming scale!
+Numbered spacing and sizing methods follow a quarter-rem scale: `p_4()` is
+`1rem`, `gap_2()` is `0.5rem`, and `0p5` steps represent `0.125rem`. See
+[`Styled`] for the full naming scale.
 
 ```rust
 use gpui::{px, rems};
@@ -130,7 +132,8 @@ tracks:
 * [`flex`](Styled::flex) arranges children in a row, or in a column with
   [`flex_col`](Styled::flex_col).
   * Cross-axis alignment: `items_*`, such as [`items_center`](Styled::items_center).
-  * Main-axis distribution: `justify_*`, such as [`justify_between`](Styled::justify_between).
+  * Main-axis distribution: `justify_*`, such as
+    [`justify_between`](Styled::justify_between).
   * Spacing between siblings: `gap_*`, such as [`gap_2`](Styled::gap_2).
   * Wrapping: [`flex_wrap`](Styled::flex_wrap).
   * Per-child sizing: flex factors, `w_*`, `min_w_*`, and `max_w_*`.
@@ -200,13 +203,13 @@ parent already acts as the containing block.
 
 ### Why a flex row overflows its container
 
-The evil CSS pitfall. A flex item's automatic
-minimum size is its `min-content` size — the width of its widest unbreakable
-word or child. By default Taffy enforces that floor, so a `flex_1` child holding a
-long URL or an unwrapped `nowrap` line can be WIDER than the space it was given
-and overflow the row instead of shrinking.
+By default, a flex item's automatic minimum size is its `min-content` size —
+the width of its widest unbreakable word or child. Because Taffy enforces that
+floor, a `flex_1` child holding a long URL or an unwrapped `nowrap` line can
+stay wider than the space it was given and overflow the row instead of
+shrinking.
 
-You'll want to lower that floor when the content should shrink/wrap/scroll:
+Lower that minimum floor whenever the content should shrink, wrap, or scroll:
 
 ```rust
 # use gpui::{IntoElement, div, prelude::*, px};
@@ -214,9 +217,16 @@ You'll want to lower that floor when the content should shrink/wrap/scroll:
 div()
     .flex()
     .w(px(400.))
+    // flex_shrink_0() keeps this pane at 200px instead of shrinking to share space.
     .child(div().w(px(200.)).flex_shrink_0().child("Fixed"))
     // Without min_w_0(), long content keeps this pane at its min-content width.
-    .child(div().flex_1().min_w_0().child("A very long unbroken value that should wrap").whitespace_normal())
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .whitespace_normal()
+            .child("A very long unbroken value that should wrap"),
+    )
 # }
 ```
 

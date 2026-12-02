@@ -40,7 +40,7 @@ let inline = img(Arc::new(Image::from_bytes(ImageFormat::Svg, DOT.to_vec()))).si
 Constructing `img(...)` starts no I/O. Fetching and decoding begin during layout
 when GPUI checks the cache; [`Image::from_bytes`] hashes the byte slice so
 identical embedded images share one decoded entry. While an image is still
-loading, it has zero intrinsic size—give it explicit dimensions so surrounding
+loading, it has zero intrinsic size — give it explicit dimensions so surrounding
 layout does not jump when decoding finishes.
 
 ## Size, fit, placeholders, and fallbacks
@@ -143,7 +143,7 @@ fn main() {
 
 ## Caching and animated images
 
-Resource loads—including failures—stay in the app-wide cache until evicted. If a
+Resource loads — including failures — stay in the app-wide cache until evicted. If a
 broken file or remote endpoint recovers, call [`ImageSource::remove_asset`]
 before re-rendering to retry.
 
