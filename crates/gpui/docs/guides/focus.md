@@ -1,11 +1,14 @@
 # Manage focus
 
-Each window tracks at most one focused [`FocusId`](crate::FocusId), which
-determines where keystrokes and keyboard actions dispatch. Application code
-works with [`FocusHandle`](crate::FocusHandle), a reference-counted handle to
-that identity: allocate one with [`cx.focus_handle()`](crate::App::focus_handle)
-when constructing a view, store it on the view, and attach it during `render`
-with [`track_focus`](crate::InteractiveElement::track_focus).
+Each window tracks at most one focused element at a time, which determines
+where keystrokes and keyboard actions dispatch.
+
+To make a view focusable, create a [`FocusHandle`](crate::FocusHandle) with
+[`cx.focus_handle()`](crate::App::focus_handle) when constructing the view,
+store it on the view, and attach it during `render` with
+[`track_focus`](crate::InteractiveElement::track_focus). Clones of a
+`FocusHandle` share the same underlying [`FocusId`](crate::FocusId), and
+dropping every strong clone releases that focus target.
 
 ```standalone_crate
 use gpui::{Context, FocusHandle, TestApp, Window, div, prelude::*};
@@ -27,12 +30,13 @@ window.update(|search, window, cx| window.focus(&search.focus_handle, cx));
 assert!(window.update(|search, window, _| search.focus_handle.is_focused(window)));
 ```
 
-`track_focus` binds the handle to the rendered dispatch node. When that handle
-is focused, every enclosing element in the rendered tree lies on the focus path,
-allowing an outer workspace or form to handle actions like `Save` while an inner
-field holds the caret; see [input dispatch](crate::_documentation::concepts::input_dispatch).
-Left-clicking an element with a tracked handle also moves focus to it unless a
-handler calls `cx.prevent_default()`.
+`track_focus` binds the handle to that `div` element. While the handle is
+focused, every enclosing element in the rendered tree lies on the focus path.
+That lets an outer workspace or form handle actions such as `Save` while an
+inner field holds the caret; see
+[input dispatch](crate::_documentation::concepts::input_dispatch). Left-clicking
+an element with a tracked handle also moves focus to it unless a handler calls
+`cx.prevent_default()`.
 
 If a component only needs focus styling or local keyboard dispatch without
 exposing a handle to its parent, call [`focusable`](crate::StatefulInteractiveElement::focusable)
@@ -54,7 +58,7 @@ focus changes on utility or overlay windows that must never take focus.)
 Implement [`Focusable`](crate::Focusable) on a view so parents and [`VisualContext::focus`]
 can focus it without reaching into its fields. Because [`Entity<V>`](crate::Entity)
 implements `Focusable` whenever `V` does, `entity.focus_handle(cx)` reads the
-entity to clone its handle—call it from outside an active `entity.update(...)`
+entity to clone its handle. Call it outside the scope of an `entity.update(...)`
 closure, and use `self.focus_handle` directly inside the view's own methods:
 
 ```standalone_crate
@@ -185,9 +189,13 @@ window.draw();
 assert_eq!(window.read(|field, _| field.events.clone()), ["focus", "blur"]);
 ```
 
-When a custom modal prompt is installed via [`Window::prompt`] and
-[`PromptHandle::with_view`], GPUI saves a strong `FocusHandle` to the previously
-focused control and restores it automatically when the prompt resolves.
+[`Window::prompt`] asks the platform backend to show a native modal dialog
+first: macOS (`NSAlert`) and Windows (`TaskDialog`) use native platform
+dialogs, while Wayland, X11, and web fall back to a GPUI-rendered prompt view
+(as do apps that install a custom prompt builder with
+[`App::set_prompt_builder`] and [`PromptHandle::with_view`]). Whenever GPUI
+renders a prompt view, it saves a strong `FocusHandle` to the previously
+focused control and restores focus automatically when the prompt resolves.
 
 ## Tab stops and `Tab` navigation
 
@@ -259,8 +267,9 @@ window.simulate_keystrokes("shift-tab");
 assert_eq!(focused_field(&mut window), Some(2));
 ```
 
-Single-line `text_input` fields propagate `Tab` so form bindings like the one
-above advance focus; multi-line `text_area` fields consume `Tab` to insert `\t`.
+By default, editable text fields in `gpui_ce_elements` bind `Tab` to insert
+`\t` when `default_bindings` are registered. Omit or override the `Tab` binding
+if you want `Tab` to advance focus out of a field instead.
 
 ## See also
 
