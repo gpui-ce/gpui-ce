@@ -2869,13 +2869,6 @@ impl Element for Div {
             .as_mut()
             .map(|provider| provider.provide(window, cx));
 
-        let has_prepaint_listener = self.prepaint_listener.is_some();
-        let mut children_bounds = Vec::with_capacity(if has_prepaint_listener {
-            request_layout.child_layout_ids.len()
-        } else {
-            0
-        });
-
         if let Some(handle) = self.interactivity.scroll_anchor.as_ref() {
             *handle.last_origin.borrow_mut() = bounds.origin - window.element_offset();
         }
@@ -2891,30 +2884,32 @@ impl Element for Div {
             )
         } else if request_layout.child_layout_ids.is_empty() {
             bounds.size
-        } else if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
-            let child_bounds: Vec<_> = request_layout
-                .child_layout_ids
-                .iter()
-                .map(|layout_id| window.layout_bounds(*layout_id))
-                .collect();
-            if has_prepaint_listener {
-                children_bounds.extend_from_slice(&child_bounds);
-            }
-            scroll_handle.0.borrow_mut().child_bounds = child_bounds;
-            enclosing_size(&request_layout.child_layout_ids, window)
         } else {
-            if has_prepaint_listener {
-                children_bounds.extend(
-                    request_layout
-                        .child_layout_ids
-                        .iter()
-                        .map(|layout_id| window.layout_bounds(*layout_id)),
-                );
-            }
             enclosing_size(&request_layout.child_layout_ids, window)
         };
 
-        if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
+        // Read the children's bounds once, so the scroll handle and the prepaint listener
+        // always observe the same list. Inline layout records its own after placement.
+        let has_standalone_inline = request_layout.standalone_inline().is_some();
+        let tracked_scroll_handle = self.interactivity.tracked_scroll_handle.as_ref();
+        let mut children_bounds = (!has_standalone_inline
+            && (tracked_scroll_handle.is_some() || self.prepaint_listener.is_some()))
+        .then(|| {
+            request_layout
+                .child_layout_ids
+                .iter()
+                .map(|layout_id| window.layout_bounds(*layout_id))
+                .collect::<Vec<_>>()
+        });
+        if let Some(scroll_handle) = tracked_scroll_handle {
+            if !has_standalone_inline {
+                let child_bounds = if self.prepaint_listener.is_some() {
+                    children_bounds.clone()
+                } else {
+                    children_bounds.take()
+                };
+                scroll_handle.0.borrow_mut().child_bounds = child_bounds.unwrap_or_default();
+            }
             scroll_handle.scroll_to_active_item();
         }
 
@@ -2979,16 +2974,14 @@ impl Element for Div {
                             }
                         });
 
-                        if has_prepaint_listener && has_standalone_inline {
-                            children_bounds.extend(
+                        if let Some(listener) = self.prepaint_listener.as_ref() {
+                            let children_bounds = children_bounds.unwrap_or_else(|| {
                                 request_layout
                                     .child_layout_ids
                                     .iter()
-                                    .map(|layout_id| window.layout_bounds(*layout_id)),
-                            );
-                        }
-
-                        if let Some(listener) = self.prepaint_listener.as_ref() {
+                                    .map(|layout_id| window.layout_bounds(*layout_id))
+                                    .collect()
+                            });
                             listener(children_bounds, window, cx);
                         }
                     });
