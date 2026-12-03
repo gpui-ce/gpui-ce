@@ -2558,7 +2558,7 @@ fn run_ranges(runs: &[TextRun]) -> Vec<Range<usize>> {
 mod tests {
     use super::*;
     use gpui::{
-        AppContext, CaretSelection, Context, FontFallbacks, FontFeatures as GpuiFontFeatures,
+        CaretSelection, Context, FontFallbacks, FontFeatures as GpuiFontFeatures,
         FontStyle as GpuiFontStyle, FontSynthesis, FontWeight as GpuiFontWeight,
         FontWidth as GpuiFontWidth, GlyphRenderMode, HeadlessAppContext, HighlightStyle, Hsla,
         IntoElement, Point, RasterFace, RasterizedGlyphFormat, Render, StrikethroughStyle, Styled,
