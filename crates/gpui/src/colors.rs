@@ -1,4 +1,4 @@
-use crate::{App, Global, Window, WindowAppearance, rgb};
+use crate::{App, Window, WindowAppearance, rgb};
 use palette::rgb::Rgba;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -21,6 +21,9 @@ use std::sync::Arc;
 /// assert_eq!(dark.text, rgb(0xffffff));
 /// ```
 #[derive(Clone, Debug)]
+#[deprecated(
+    note = "migrating to entity-based globals. replaced by App::insert_color / App::get_color"
+)]
 pub struct Colors {
     /// The default color for text.
     pub text: Rgba,
@@ -40,6 +43,7 @@ pub struct Colors {
     pub container: Rgba,
 }
 
+#[allow(deprecated)]
 impl Default for Colors {
     /// Returns [`Colors::light`].
     fn default() -> Self {
@@ -47,6 +51,7 @@ impl Default for Colors {
     }
 }
 
+#[allow(deprecated)]
 impl Colors {
     /// Returns [`Colors::light`] or [`Colors::dark`] for the window's [`WindowAppearance`].
     ///
@@ -103,8 +108,13 @@ impl Colors {
 /// [`App::init_colors`] sets it. Read the colors through [`DefaultColors::default_colors`]
 /// or [`Colors::get_global`] rather than this type. It dereferences to the shared [`Colors`].
 #[derive(Clone, Debug)]
+#[deprecated(
+    note = "migrating to entity-based globals. replaced by App::insert_color / App::get_color"
+)]
+#[allow(deprecated)]
 pub struct GlobalColors(pub Arc<Colors>);
 
+#[allow(deprecated)]
 impl Deref for GlobalColors {
     type Target = Arc<Colors>;
 
@@ -113,7 +123,8 @@ impl Deref for GlobalColors {
     }
 }
 
-impl Global for GlobalColors {}
+#[allow(deprecated)]
+impl crate::Global for GlobalColors {}
 
 /// Gives access to the app-wide [`Colors`] through `cx.default_colors()`.
 ///
@@ -122,11 +133,14 @@ impl Global for GlobalColors {}
 /// # Panics
 ///
 /// Calling [`DefaultColors::default_colors`] panics if [`App::init_colors`] has not been called.
+#[deprecated(note = "replaced by global entity color api")]
+#[allow(deprecated)]
 pub trait DefaultColors {
     /// Returns the app-wide [`Colors`] that [`App::init_colors`] set.
     fn default_colors(&self) -> &Arc<Colors>;
 }
 
+#[allow(deprecated)]
 impl DefaultColors for App {
     fn default_colors(&self) -> &Arc<Colors> {
         &self.global::<GlobalColors>().0
