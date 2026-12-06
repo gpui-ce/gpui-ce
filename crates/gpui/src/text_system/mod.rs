@@ -128,7 +128,7 @@ mod layout_cache_tests {
             font_size: px(16.0),
             line_height: px(20.0),
             base_font: &runs[0].font,
-            wrap: true,
+            white_space: crate::WhiteSpace::PreWrap,
             options: TextLayoutOptions {
                 wrap_width: Some(wrap_width),
                 text_align: TextAlign::Left,

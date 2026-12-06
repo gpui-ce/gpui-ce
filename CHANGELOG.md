@@ -16,6 +16,7 @@ Items are sorted by issue or pull request number.
 
 - `ParleyTextSystem::new` replaces `new_with_rasterizer`. It takes only a glyph rasterizer, and starts with an empty font catalog. Use `.with_system_fonts()` or `.add_fonts(...)` to load fonts, `.with_system_fallback_family(...)` to set the `.SystemUIFont` fallback, and `.with_fallback_families(...)` to configure general fallbacks. [#399](https://github.com/gpui-ce/gpui-ce/pull/399), [#400](https://github.com/gpui-ce/gpui-ce/pull/400)
 - Raised the minimum supported Rust version from `1.95` to `1.96`. [#450](https://github.com/gpui-ce/gpui-ce/pull/450)
+- `WhiteSpace::Normal` and `WhiteSpace::Nowrap` now collapse whitespace in inline paragraphs. Exhaustive matches on `WhiteSpace` must handle the four new variants. [#451](https://github.com/gpui-ce/gpui-ce/pull/451)
 
 ### Additions
 
@@ -23,6 +24,7 @@ Items are sorted by issue or pull request number.
 - Updated Parley and Fontique to `0.14.0`. [#450](https://github.com/gpui-ce/gpui-ce/pull/450)
 - Moved `GlyphRasterizer`, `RasterFace`, `FontDataBlob`, `FontVariation`, `FontSynthesis`, and `ColorGlyphKind` from `gpui_parley` to `gpui`. [#399](https://github.com/gpui-ce/gpui-ce/pull/399)
 - Moved `SwashGlyphRasterizer` from `gpui_parley` to `gpui_render`, behind a new `swash` feature. [#399](https://github.com/gpui-ce/gpui-ce/pull/399)
+- Added `Pre`, `PreWrap`, `PreLine`, and `BreakSpaces` whitespace modes. [#451](https://github.com/gpui-ce/gpui-ce/pull/451)
 
 ### Removals
 

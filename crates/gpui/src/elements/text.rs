@@ -711,6 +711,7 @@ struct TextLayoutInner {
     line_height: Pixels,
     truncate_width: Option<Pixels>,
     options: TextLayoutOptions,
+    white_space: WhiteSpace,
     size: Size<Pixels>,
     bounds: Option<Bounds<Pixels>>,
 }
@@ -891,17 +892,17 @@ impl TextLayoutTruncation {
 impl TextLayout {
     /// Returns the width that text wraps at, or `None` when it doesn't wrap.
     ///
-    /// With [`WhiteSpace::Normal`], this delegates to [`Self::evaluate_alignment_width`].
-    /// With [`WhiteSpace::Nowrap`], this returns `None`.
+    /// Modes that allow soft wrapping use [`Self::evaluate_alignment_width`].
     pub fn evaluate_wrap_width(
         white_space: &WhiteSpace,
         known_dimensions: Size<Option<Pixels>>,
         available_space: Size<crate::AvailableSpace>,
     ) -> Option<Pixels> {
-        match white_space {
-            WhiteSpace::Nowrap => None,
-            WhiteSpace::Normal => Self::evaluate_alignment_width(known_dimensions, available_space),
+        if !white_space.wraps() {
+            return None;
         }
+
+        Self::evaluate_alignment_width(known_dimensions, available_space)
     }
 
     /// Returns the width that text aligns within, from the known or available width.
@@ -955,10 +956,7 @@ impl TextLayout {
             _ => resolved_direction.into(),
         };
         let options = TextLayoutOptions {
-            wrap_width: match text_style.white_space {
-                WhiteSpace::Normal => alignment_width,
-                WhiteSpace::Nowrap => None,
-            },
+            wrap_width: alignment_width,
             line_clamp: text_style.line_clamp,
             alignment_width,
             text_align: text_style.text_align,
@@ -1036,6 +1034,7 @@ impl TextLayout {
             runs: runs.clone(),
             font_size,
             line_height,
+            white_space: text_style.white_space,
         };
 
         let layout_id = window.request_measured_layout(Default::default(), {
@@ -1043,13 +1042,17 @@ impl TextLayout {
 
             move |known_dimensions, available_space, window, cx| {
                 let unicode_bidi = window.resolved_unicode_bidi();
-                let (options, truncation) = Self::layout_options(
+                let (mut options, truncation) = Self::layout_options(
                     &text_style,
                     known_dimensions,
                     available_space,
                     window.resolved_direction(),
                     unicode_bidi,
                 );
+                if !text_style.white_space.wraps() {
+                    options.wrap_width = None;
+                }
+
                 let truncate_width = truncation.width;
 
                 // Only use cached layout if:
@@ -1063,6 +1066,7 @@ impl TextLayout {
                     && truncate_width.is_none()
                     && text_layout.truncate_width.is_none()
                     && text_layout.options == options
+                    && text_layout.white_space == text_style.white_space
                 {
                     return text_layout.size;
                 }
@@ -1104,6 +1108,7 @@ impl TextLayout {
                         line_height,
                         truncate_width,
                         options,
+                        white_space: text_style.white_space,
                         size,
                         bounds: None,
                     });
@@ -1289,7 +1294,7 @@ impl TextLayout {
         self.measured().len
     }
 
-    /// Returns the text that was shaped, as a `String`.
+    /// Returns the text after any [`TextTransform`] and truncation.
     ///
     /// This is the text after any [`TextTransform`] and truncation. A truncated
     /// text includes the affix, such as an ellipsis. It returns an empty string if

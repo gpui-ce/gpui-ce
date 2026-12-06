@@ -4,6 +4,7 @@ use crate::text_system::ParleyLayoutResult;
 use crate::text_system::ParleyTextSystem;
 use crate::text_system::native_layout::fixed_line_index;
 use crate::text_system::run_ranges;
+use crate::text_system::whitespace::whitespace_at;
 use anyhow::Result;
 use gpui::InlineBidiScope;
 use gpui::InlineBoxRequest;
@@ -12,6 +13,7 @@ use gpui::LineLayout;
 use gpui::TextLayoutOptions;
 use gpui::TextLayoutRequest;
 use gpui::TextRun;
+use gpui::WhiteSpace;
 use gpui::{
     Bounds, CaretMovement, CaretPosition, InlineRangeGeometry, InlineVisualLine, Pixels,
     PlatformTextLayout, Point, Size, TextBoundary as Boundary, TextDirection as Direction,
@@ -26,7 +28,15 @@ pub(super) struct ParagraphRange {
     pub separator: Range<usize>,
 }
 
+#[cfg(test)]
 pub(super) fn paragraph_ranges(text: &str) -> Vec<ParagraphRange> {
+    paragraph_ranges_with(text, |_, _| true)
+}
+
+pub(super) fn paragraph_ranges_with(
+    text: &str,
+    mut preserves: impl FnMut(usize, char) -> bool,
+) -> Vec<ParagraphRange> {
     let mut paragraphs = Vec::new();
     let mut start = 0;
     let mut characters = text.char_indices().peekable();
@@ -41,6 +51,12 @@ pub(super) fn paragraph_ranges(text: &str) -> Vec<ParagraphRange> {
         if character == '\r' && characters.peek().is_some_and(|(_idx, next)| *next == '\n') {
             characters.next();
             end += 1;
+        }
+
+        if !preserves(idx, character)
+            && !(end == idx + 2 && character == '\r' && preserves(idx + 1, '\n'))
+        {
+            continue;
         }
 
         paragraphs.push(ParagraphRange {
@@ -204,6 +220,24 @@ impl ParleyDocumentLayout {
 }
 
 impl PlatformTextLayout for ParleyDocumentLayout {
+    fn displayed_line_text(&self, line_idx: usize, source: &str) -> Option<String> {
+        let paragraph_idx = self
+            .paragraphs
+            .partition_point(|paragraph| paragraph.first_line <= line_idx)
+            .checked_sub(1)?;
+        let paragraph = &self.paragraphs[paragraph_idx];
+        let local_idx = line_idx - paragraph.first_line;
+        let mut text = paragraph
+            .native
+            .displayed_line_text(local_idx, &source[paragraph.source.content.clone()])?;
+
+        if local_idx + 1 == paragraph.native.line_count() {
+            text.push_str(&source[paragraph.source.separator.clone()]);
+        }
+
+        Some(text)
+    }
+
     fn visual_line_index(&self, caret: CaretPosition) -> usize {
         let paragraph = &self.paragraphs[self.paragraph_for_index(caret.index)];
 
@@ -589,7 +623,23 @@ impl ParleyTextSystem {
         let mut ascent = Pixels::ZERO;
         let mut descent = Pixels::ZERO;
 
-        for source in paragraph_ranges(text) {
+        let paragraph_ranges = paragraph_ranges_with(text, |idx, character| {
+            let Some(inline) = &params.inline else {
+                return true;
+            };
+
+            !matches!(character, '\r' | '\n')
+                || !matches!(
+                    whitespace_at(inline.white_space, text_styles, idx),
+                    WhiteSpace::Normal | WhiteSpace::Nowrap
+                )
+        });
+
+        if paragraph_ranges.len() == 1 {
+            return self.parley_paragraph_layout(params);
+        }
+
+        for source in paragraph_ranges {
             let first_run = run_ranges.partition_point(|range| range.end <= source.content.start);
             let (mut paragraph_run_sources, mut paragraph_runs): (Vec<_>, Vec<_>) = run_ranges
                 .iter()

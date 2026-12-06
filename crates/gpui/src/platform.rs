@@ -1807,11 +1807,15 @@ mod tests {
                 position_test_inline_boxes(request, em_width, baseline, line_height, x_height);
             add_test_inline_box_advances(&mut layout, request);
 
-            let line_width = request
-                .options
-                .wrap_width
-                .unwrap_or(Pixels::MAX)
-                .min(layout.width);
+            let line_width = if request.white_space.wraps() {
+                request
+                    .options
+                    .wrap_width
+                    .unwrap_or(Pixels::MAX)
+                    .min(layout.width)
+            } else {
+                layout.width
+            };
             let line_offset = layout.visual_lines[0].offset;
 
             InlineLayout {

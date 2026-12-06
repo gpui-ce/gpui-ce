@@ -2,6 +2,7 @@
 use crate::VerticalAlign;
 use crate::{
     Font, Pixels, Point, ResolvedDirection, Size, TextLayoutOptions, TextRun, UnicodeBidi,
+    WhiteSpace,
 };
 use std::ops::Range;
 
@@ -58,6 +59,8 @@ pub struct InlineBoxStyle {
     pub font_size: Pixels,
     /// Resolved line height.
     pub line_height: Pixels,
+    /// Overrides the paragraph whitespace mode for the enclosing span.
+    pub white_space: Option<WhiteSpace>,
 }
 
 /// Resolved font size and line height for part of an inline document.
@@ -69,6 +72,8 @@ pub struct InlineTextStyle {
     pub font_size: Pixels,
     /// Absolute line height for this range.
     pub line_height: Pixels,
+    /// Overrides the paragraph whitespace mode within this range.
+    pub white_space: Option<WhiteSpace>,
 }
 
 /// Complete input for a document containing text and element boxes.
@@ -88,8 +93,8 @@ pub struct InlineLayoutRequest<'a> {
     pub line_height: Pixels,
     /// Font of the inline container, used for its line strut and box alignment.
     pub base_font: &'a Font,
-    /// Whether the paragraph permits soft wrapping.
-    pub wrap: bool,
+    /// Default whitespace processing and soft wrapping for the paragraph.
+    pub white_space: WhiteSpace,
     /// Wrapping, alignment, and bidirectional layout options.
     pub options: TextLayoutOptions,
     /// Directional scopes established by nested inline elements.
