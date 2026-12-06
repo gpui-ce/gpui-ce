@@ -1090,6 +1090,7 @@ impl TextLayout {
                     runs: &runs,
                     text_styles: &[],
                     boxes: &[],
+                    anchors: &[],
                     font_size,
                     line_height,
                     base_font: &base_font,

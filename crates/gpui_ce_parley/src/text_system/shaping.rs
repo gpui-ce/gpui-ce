@@ -14,11 +14,11 @@ use crate::text_system::{
 use anyhow::{Context as _, Result};
 use fontique::Blob;
 use gpui::{
-    Bounds, Font, FontVariation, GlyphId, InlineBidiScope, InlineBoxRequest, InlineTextStyle,
-    InlineVisualLine, LineLayout, PaintFragment, PaintStyle, ParagraphDirection, Pixels,
-    PlatformTextLayout, PositionedInlineBox, ResolvedDirection, ShapedGlyph, TextAlign,
-    TextLayoutOptions, TextLayoutRequest, TextRun, UnicodeBidi, VerticalAlign as GpuiVerticalAlign,
-    VisualLine, WhiteSpace, point, px, size,
+    Bounds, Font, FontVariation, GlyphId, InlineAnchorRequest, InlineBidiScope, InlineBoxRequest,
+    InlineTextStyle, InlineVisualLine, LineLayout, PaintFragment, PaintStyle, ParagraphDirection,
+    Pixels, PlatformTextLayout, PositionedInlineAnchor, PositionedInlineBox, ResolvedDirection,
+    ShapedGlyph, TextAlign, TextLayoutOptions, TextLayoutRequest, TextRun, UnicodeBidi,
+    VerticalAlign as GpuiVerticalAlign, VisualLine, WhiteSpace, point, px, size,
 };
 
 use parley::{
@@ -85,6 +85,7 @@ pub(super) struct ParagraphResultCacheKey {
     wrap: Option<(Pixels, Option<usize>)>,
     text_align: TextAlign,
     alignment_width: Option<Pixels>,
+    anchors: Vec<InlineAnchorRequest>,
 }
 
 pub(super) type ParagraphResultCache =
@@ -604,12 +605,16 @@ impl ParleyTextSystem {
         let inline_boxes = prepared.inline_boxes.as_slice();
         let run_ranges = run_ranges(runs);
 
+        let source_boxes = inline.map_or(&[][..], |inline| inline.boxes);
+        let anchors = inline.map_or(&[][..], |inline| inline.anchors);
+
         let result_cache_key = ParagraphResultCacheKey {
             paragraph: cache_key.clone(),
             source_map: prepared.map.clone(),
             wrap,
             text_align,
             alignment_width,
+            anchors: anchors.to_vec(),
         };
 
         if let Some(mut result) = self.paragraph_result_cache.lock().get(&result_cache_key) {
@@ -944,6 +949,33 @@ impl ParleyTextSystem {
             size.width = Pixels::ZERO;
         }
 
+        let anchors = anchors
+            .iter()
+            .filter_map(|anchor| {
+                let boxes_at_boundary = source_boxes
+                    .iter()
+                    .take(anchor.boxes_before)
+                    .rev()
+                    .take_while(|inline_box| inline_box.index == anchor.index)
+                    .count();
+
+                // The source map stops before the first object replacement character at this boundary.
+                let idx = source_map.backend_index(anchor.index)
+                    + boxes_at_boundary * '\u{fffc}'.len_utf8();
+
+                let (line, x) = layout.primary_caret(idx)?;
+
+                Some(PositionedInlineAnchor {
+                    id: anchor.id,
+                    origin: point(
+                        empty_alignment.unwrap_or(px(x)),
+                        px(line.metrics().block_min_coord),
+                    ),
+                    direction: paragraph_direction,
+                })
+            })
+            .collect();
+
         let platform_layout: Arc<dyn PlatformTextLayout> = Arc::new(SourceMappedLayout::new(
             source_text_len,
             source_map,
@@ -969,6 +1001,7 @@ impl ParleyTextSystem {
             layout: line_layout,
             inline_lines,
             inline_boxes: positioned_inline_boxes,
+            anchors,
             size,
             content_widths,
         };

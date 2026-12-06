@@ -18,6 +18,28 @@ pub struct InlineBidiScope {
     pub unicode_bidi: UnicodeBidi,
 }
 
+/// A static position in an inline document.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct InlineAnchorRequest {
+    /// Identifier returned with the anchor position.
+    pub id: usize,
+    /// UTF-8 byte offset in the source text.
+    pub index: usize,
+    /// Number of in-flow boxes before this anchor in document order.
+    pub boxes_before: usize,
+}
+
+/// The static position of an out-of-flow element.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PositionedInlineAnchor {
+    /// Identifier from the anchor request.
+    pub id: usize,
+    /// The anchor relative to the inline layout's origin.
+    pub origin: Point<Pixels>,
+    /// The base direction of the anchor's visual line.
+    pub direction: ResolvedDirection,
+}
+
 /// An atomic element inserted at a UTF-8 boundary in an inline document.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct InlineBoxRequest {
@@ -87,6 +109,8 @@ pub struct InlineLayoutRequest<'a> {
     pub text_styles: &'a [InlineTextStyle],
     /// Atomic boxes inserted into the text.
     pub boxes: &'a [InlineBoxRequest],
+    /// Positions to resolve without affecting text flow, in source order.
+    pub anchors: &'a [InlineAnchorRequest],
     /// Base font size.
     pub font_size: Pixels,
     /// Requested height of an ordinary text row.

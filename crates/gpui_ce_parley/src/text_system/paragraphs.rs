@@ -6,6 +6,7 @@ use crate::text_system::native_layout::fixed_line_index;
 use crate::text_system::run_ranges;
 use crate::text_system::whitespace::whitespace_at;
 use anyhow::Result;
+use gpui::InlineAnchorRequest;
 use gpui::InlineBidiScope;
 use gpui::InlineBoxRequest;
 use gpui::InlineTextStyle;
@@ -592,12 +593,6 @@ impl ParleyTextSystem {
         params: ParleyLayoutParams<'_>,
     ) -> Result<ParleyLayoutResult> {
         let request = params.text;
-        let (inline_boxes, text_styles, bidi_scopes) = params
-            .inline
-            .as_ref()
-            .map_or((&[][..], &[][..], &[][..]), |inline| {
-                (inline.boxes, inline.text_styles, inline.bidi_scopes)
-            });
 
         // Parley 0.11 resolves one base direction per layout, including across newlines.
         if !request.text.chars().any(is_paragraph_separator) {
@@ -612,11 +607,18 @@ impl ParleyTextSystem {
         } = request;
         let run_ranges = run_ranges(runs);
 
+        let inline = params.inline.as_ref();
+        let inline_boxes = inline.map_or(&[][..], |inline| inline.boxes);
+        let text_styles = inline.map_or(&[][..], |inline| inline.text_styles);
+        let bidi_scopes = inline.map_or(&[][..], |inline| inline.bidi_scopes);
+        let anchors = inline.map_or(&[][..], |inline| inline.anchors);
+
         let mut paragraphs = Vec::new();
         let mut visual_lines = Vec::new();
         let mut paint_fragments = Vec::new();
         let mut inline_lines = Vec::new();
         let mut positioned_inline_boxes = Vec::new();
+        let mut positioned_anchors = Vec::new();
 
         let mut document_size = Size::<Pixels>::default();
 
@@ -626,7 +628,7 @@ impl ParleyTextSystem {
         let mut descent = Pixels::ZERO;
 
         let paragraph_ranges = paragraph_ranges_with(text, |idx, character| {
-            let Some(inline) = &params.inline else {
+            let Some(inline) = inline else {
                 return true;
             };
 
@@ -696,19 +698,37 @@ impl ParleyTextSystem {
                 );
             }
 
-            let first_box =
-                inline_boxes.partition_point(|inline_box| inline_box.index < source.content.start);
-            let paragraph_boxes = inline_boxes[first_box..]
+            let content_start = source.content.start;
+            let local_inline_index = |idx: usize| idx.min(source.content.end) - content_start;
+
+            let in_paragraph = |idx| {
+                idx < source.separator.end || source.separator.is_empty() && idx == text.len()
+            };
+
+            let first_box_idx =
+                inline_boxes.partition_point(|inline_box| inline_box.index < content_start);
+
+            let first_anchor_idx = anchors.partition_point(|anchor| anchor.index < content_start);
+
+            let paragraph_boxes = inline_boxes[first_box_idx..]
                 .iter()
-                .take_while(|inline_box| {
-                    inline_box.index < source.separator.end
-                        || source.separator.is_empty() && inline_box.index == text.len()
-                })
+                .take_while(|inline_box| in_paragraph(inline_box.index))
                 .map(|inline_box| InlineBoxRequest {
-                    index: inline_box.index.min(source.content.end) - source.content.start,
+                    index: local_inline_index(inline_box.index),
                     ..inline_box.clone()
                 })
                 .collect::<Vec<_>>();
+
+            let paragraph_anchors = anchors[first_anchor_idx..]
+                .iter()
+                .take_while(|anchor| in_paragraph(anchor.index))
+                .map(|anchor| InlineAnchorRequest {
+                    index: local_inline_index(anchor.index),
+                    boxes_before: anchor.boxes_before.saturating_sub(first_box_idx),
+                    ..*anchor
+                })
+                .collect::<Vec<_>>();
+
             let paragraph_bidi_scopes = bidi_scopes
                 .iter()
                 .filter_map(|scope| {
@@ -732,15 +752,13 @@ impl ParleyTextSystem {
                     },
                     ..request
                 },
-                inline: params
-                    .inline
-                    .as_ref()
-                    .map(|inline| ParleyInlineLayoutParams {
-                        boxes: &paragraph_boxes,
-                        text_styles: &paragraph_styles,
-                        bidi_scopes: &paragraph_bidi_scopes,
-                        ..*inline
-                    }),
+                inline: inline.map(|inline| ParleyInlineLayoutParams {
+                    boxes: &paragraph_boxes,
+                    anchors: &paragraph_anchors,
+                    text_styles: &paragraph_styles,
+                    bidi_scopes: &paragraph_bidi_scopes,
+                    ..*inline
+                }),
             })?;
 
             for fragment in &mut result.layout.paint_fragments {
@@ -802,13 +820,19 @@ impl ParleyTextSystem {
             paint_fragments.extend(result.layout.paint_fragments);
             inline_lines.extend(result.inline_lines);
             positioned_inline_boxes.extend(result.inline_boxes);
+
+            positioned_anchors.extend(result.anchors.into_iter().map(|mut anchor| {
+                anchor.origin.y += block_offset;
+
+                anchor
+            }));
         }
 
         let platform_layout = ParleyDocumentLayout::new(
             paragraphs,
             text,
             document_size,
-            params.inline.is_some().then(|| inline_lines.clone()),
+            inline.is_some().then(|| inline_lines.clone()),
         );
 
         Ok(ParleyLayoutResult {
@@ -824,6 +848,7 @@ impl ParleyTextSystem {
             },
             inline_lines,
             inline_boxes: positioned_inline_boxes,
+            anchors: positioned_anchors,
             size: document_size,
             content_widths,
         })
