@@ -1,7 +1,12 @@
+use crate::text_system::{
+    ParleyInlineLayoutParams, ParleyLayoutParams, ParleyLayoutResult, ParleyTextSystem, run_ranges,
+};
+use anyhow::Result;
 use gpui::{
-    Bounds, CaretMovement, CaretPosition, InlineRangeGeometry, Pixels, PlatformTextLayout, Point,
-    Size, TextBoundary as Boundary, TextDirection as Direction, TextMovement, TextSelectionKind,
-    VisualDirection, is_paragraph_separator, point, px,
+    Bounds, CaretMovement, CaretPosition, InlineBidiScope, InlineBoxRequest, InlineRangeGeometry,
+    InlineTextStyle, LineLayout, Pixels, PlatformTextLayout, Point, Size, TextBoundary as Boundary,
+    TextDirection as Direction, TextLayoutOptions, TextLayoutRequest, TextMovement, TextRun,
+    TextSelectionKind, VisualDirection, is_paragraph_separator, point, px,
 };
 use std::{ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -480,6 +485,223 @@ impl PlatformTextLayout for ParleyDocumentLayout {
         }
 
         start..end
+    }
+}
+
+impl ParleyTextSystem {
+    pub(super) fn parley_layout(
+        &self,
+        params: ParleyLayoutParams<'_>,
+    ) -> Result<ParleyLayoutResult> {
+        let request = params.text;
+        let (inline_boxes, text_styles, bidi_scopes) = params
+            .inline
+            .as_ref()
+            .map_or((&[][..], &[][..], &[][..]), |inline| {
+                (inline.boxes, inline.text_styles, inline.bidi_scopes)
+            });
+
+        // Parley 0.11 resolves one base direction per layout, including across newlines.
+        if !request.text.chars().any(is_paragraph_separator) {
+            return self.parley_paragraph_layout(params);
+        }
+
+        let TextLayoutRequest {
+            text,
+            font_size,
+            runs,
+            options,
+        } = request;
+        let run_ranges = run_ranges(runs);
+
+        let mut paragraphs = Vec::new();
+        let mut visual_lines = Vec::new();
+        let mut paint_fragments = Vec::new();
+        let mut inline_lines = Vec::new();
+        let mut positioned_inline_boxes = Vec::new();
+
+        let mut document_size = Size::<Pixels>::default();
+        let mut width = Pixels::ZERO;
+        let mut ascent = Pixels::ZERO;
+        let mut descent = Pixels::ZERO;
+
+        for source in paragraph_ranges(text) {
+            let first_run = run_ranges.partition_point(|range| range.end <= source.content.start);
+            let (mut paragraph_run_sources, mut paragraph_runs): (Vec<_>, Vec<_>) = run_ranges
+                .iter()
+                .enumerate()
+                .skip(first_run)
+                .take_while(|(_idx, range)| range.start < source.content.end)
+                .filter_map(|(idx, range)| {
+                    let local = local_range(range, &source.content)?;
+
+                    Some((
+                        idx,
+                        TextRun {
+                            len: local.len(),
+                            ..runs[idx].clone()
+                        },
+                    ))
+                })
+                .unzip();
+            let first_style =
+                text_styles.partition_point(|style| style.range.end <= source.content.start);
+            let mut paragraph_styles = text_styles[first_style..]
+                .iter()
+                .take_while(|style| style.range.start < source.content.end)
+                .filter_map(|style| {
+                    let range = local_range(&style.range, &source.content)?;
+
+                    Some(InlineTextStyle {
+                        range,
+                        ..style.clone()
+                    })
+                })
+                .collect::<Vec<_>>();
+
+            if source.content.is_empty() {
+                if let Some(run) = runs.get(first_run.min(runs.len().saturating_sub(1))) {
+                    paragraph_run_sources.push(first_run.min(runs.len().saturating_sub(1)));
+                    paragraph_runs.push(TextRun {
+                        len: 0,
+                        ..run.clone()
+                    });
+                }
+
+                let style_idx = source.content.start.min(text.len().saturating_sub(1));
+                paragraph_styles.extend(
+                    text_styles
+                        .iter()
+                        .filter(|style| style.range.contains(&style_idx))
+                        .map(|style| InlineTextStyle {
+                            range: 0..0,
+                            ..style.clone()
+                        }),
+                );
+            }
+
+            let first_box =
+                inline_boxes.partition_point(|inline_box| inline_box.index < source.content.start);
+            let paragraph_boxes = inline_boxes[first_box..]
+                .iter()
+                .take_while(|inline_box| {
+                    inline_box.index < source.separator.end
+                        || source.separator.is_empty() && inline_box.index == text.len()
+                })
+                .map(|inline_box| InlineBoxRequest {
+                    index: inline_box.index.min(source.content.end) - source.content.start,
+                    ..*inline_box
+                })
+                .collect::<Vec<_>>();
+            let paragraph_bidi_scopes = bidi_scopes
+                .iter()
+                .filter_map(|scope| {
+                    local_range(&scope.range, &source.content).map(|range| InlineBidiScope {
+                        range,
+                        direction: scope.direction,
+                        unicode_bidi: scope.unicode_bidi,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut result = self.parley_paragraph_layout(ParleyLayoutParams {
+                text: TextLayoutRequest {
+                    text: &text[source.content.clone()],
+                    runs: &paragraph_runs,
+                    options: TextLayoutOptions {
+                        // Clamping stops soft wrapping after the budget, but preserves hard breaks.
+                        line_clamp: options
+                            .line_clamp
+                            .map(|count| count.saturating_sub(visual_lines.len())),
+                        ..options
+                    },
+                    ..request
+                },
+                inline: params
+                    .inline
+                    .as_ref()
+                    .map(|inline| ParleyInlineLayoutParams {
+                        boxes: &paragraph_boxes,
+                        text_styles: &paragraph_styles,
+                        bidi_scopes: &paragraph_bidi_scopes,
+                        ..*inline
+                    }),
+            })?;
+
+            for fragment in &mut result.layout.paint_fragments {
+                fragment.source_run = paragraph_run_sources[fragment.source_run];
+            }
+
+            let first_line = visual_lines.len();
+            let first_fragment = paint_fragments.len();
+            let block_offset = document_size.height;
+
+            for line in &mut result.layout.visual_lines {
+                line.text_range.start += source.content.start;
+                line.text_range.end += source.content.start;
+                line.paint_fragment_range.start += first_fragment;
+                line.paint_fragment_range.end += first_fragment;
+            }
+
+            if let Some(line) = result.layout.visual_lines.last_mut() {
+                // Keep separators in document indices without adding native trailing rows.
+                line.text_range.end = source.separator.end;
+            }
+
+            for line in &mut result.inline_lines {
+                line.origin.y += block_offset;
+            }
+
+            for inline_box in &mut result.inline_boxes {
+                inline_box.line_index += first_line;
+                inline_box.bounds.origin.y += block_offset;
+            }
+
+            width = width.max(result.layout.width);
+            ascent = ascent.max(result.layout.ascent);
+            descent = descent.max(result.layout.descent);
+            document_size.width = document_size.width.max(result.size.width);
+            document_size.height += result.size.height;
+
+            let last_line = result.inline_lines.last().unwrap();
+            let newline_width = (result.layout.ascent + result.layout.descent) * 0.25;
+            let newline = if result.layout.visual_lines[0].direction.is_rtl() {
+                last_line.origin.x - newline_width..last_line.origin.x
+            } else {
+                let newline_x = last_line.origin.x + last_line.size.width;
+
+                newline_x..newline_x + newline_width
+            };
+
+            paragraphs.push(ParagraphLayout {
+                source,
+                first_line,
+                block_offset,
+                native: result.layout.platform_layout,
+                newline,
+            });
+            visual_lines.extend(result.layout.visual_lines);
+            paint_fragments.extend(result.layout.paint_fragments);
+            inline_lines.extend(result.inline_lines);
+            positioned_inline_boxes.extend(result.inline_boxes);
+        }
+
+        let platform_layout = ParleyDocumentLayout::new(paragraphs, text, document_size);
+
+        Ok(ParleyLayoutResult {
+            layout: LineLayout {
+                font_size,
+                width,
+                ascent,
+                descent,
+                visual_lines: visual_lines.into_iter().collect(),
+                paint_fragments,
+                len: text.len(),
+                platform_layout: std::sync::Arc::new(platform_layout),
+            },
+            inline_lines,
+            inline_boxes: positioned_inline_boxes,
+            size: document_size,
+        })
     }
 }
 
