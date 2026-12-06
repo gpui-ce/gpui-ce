@@ -5346,6 +5346,13 @@ impl Window {
         self.place_inline(node_id, bounds, None);
     }
 
+    pub(crate) fn inline_absolute_metrics(&self, node_id: LayoutId) -> (bool, bool, Edges<Pixels>) {
+        self.layout_engine
+            .as_ref()
+            .unwrap()
+            .inline_absolute_metrics(node_id, self.scale_factor())
+    }
+
     /// Obtain the bounds computed for the given LayoutId relative to the window. This method will usually be invoked by
     /// GPUI itself automatically in order to pass your element its `Bounds` automatically.
     ///

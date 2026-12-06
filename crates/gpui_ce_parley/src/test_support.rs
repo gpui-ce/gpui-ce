@@ -47,6 +47,15 @@ pub fn update_view<View: Render>(
 
 pub type CapturedParagraphs = Rc<RefCell<Vec<(SharedString, Arc<InlineLayout>)>>>;
 
+#[cfg(test)]
+pub(crate) fn capture_paragraphs(element: Div, painted: CapturedParagraphs) -> impl IntoElement {
+    ParagraphProbe {
+        element,
+        painted,
+        measurements: None,
+    }
+}
+
 pub(crate) struct ParagraphProbe {
     pub(crate) element: Div,
     pub(crate) painted: CapturedParagraphs,
