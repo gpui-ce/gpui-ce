@@ -1,9 +1,11 @@
 use super::{
     assert_inline_geometry_is_contained, layout_line, positioned_box_bounds, test_system, text_run,
 };
+use crate::text_system::ParleyTextSystem;
 use gpui::{
     InlineBoxRequest, InlineLayoutRequest, InlineTextMetrics, InlineTextStyle, Pixels,
-    PlatformTextSystem, TextAlign, TextLayoutOptions, TextRun, VerticalAlign, font, hsla, px, size,
+    PlatformTextSystem, TestTextSystem, TextAlign, TextLayoutOptions, TextRun, VerticalAlign, font,
+    hsla, px, size,
 };
 use gpui_fonts::{IBM_PLEX, LILEX, SOURCE_SERIF};
 
@@ -230,6 +232,28 @@ fn inline_layout_flows_boxes_with_styled_wrapped_text() {
     );
     assert!(layout.size.width <= px(160.0));
     assert!(layout.lines.iter().any(|line| line.origin.x > Pixels::ZERO));
+
+    let native = &layout.layout.platform_layout;
+    let selection = native.selection_bounds(0..text.len(), request.line_height);
+    let text_geometry = native.inline_geometry(0..text.len()).unwrap();
+
+    assert!(!selection.is_empty());
+    assert!(!text_geometry.is_empty());
+
+    for inline_box in &layout.boxes {
+        let center = inline_box.bounds.center().x;
+        let row_y = request.line_height * inline_box.line_index;
+
+        assert!(selection.iter().all(|bounds| {
+            bounds.origin.y != row_y || center < bounds.origin.x || center > bounds.right()
+        }));
+        assert!(text_geometry.iter().all(|fragment| {
+            fragment.visual_line_index != inline_box.line_index
+                || center < fragment.bounds.origin.x
+                || center > fragment.bounds.right()
+        }));
+    }
+
     assert!(
         layout
             .layout
@@ -284,7 +308,6 @@ fn inline_layout_flows_boxes_with_styled_wrapped_text() {
 
 #[test]
 fn inline_layout_supports_documents_containing_only_boxes() {
-    let system = test_system();
     let boxes = [
         InlineBoxRequest {
             id: 1,
@@ -300,7 +323,10 @@ fn inline_layout_supports_documents_containing_only_boxes() {
         },
     ];
 
-    let layout = system.layout_inline(InlineLayoutRequest {
+    let fontless = ParleyTextSystem::new(TestTextSystem);
+    let with_fonts = test_system();
+
+    let request = InlineLayoutRequest {
         text_styles: &[],
         text: "",
         runs: &[],
@@ -318,20 +344,27 @@ fn inline_layout_supports_documents_containing_only_boxes() {
             ..Default::default()
         },
         bidi_scopes: &[],
-    });
+    };
 
-    assert_eq!(layout.boxes.len(), 2);
-    assert_eq!(layout.lines.len(), 2);
-    assert_eq!(layout.layout.paint_fragments.len(), 0);
-    assert_eq!(
-        layout
-            .boxes
-            .iter()
-            .map(|inline_box| inline_box.line_index)
-            .collect::<Vec<_>>(),
-        vec![0, 1]
-    );
-    assert_eq!(layout.size.width, px(30.0));
-    assert!(layout.size.height >= px(48.0));
-    assert_inline_geometry_is_contained(&layout, layout.size.width);
+    for system in [&fontless, with_fonts.as_ref()] {
+        let layout = system.layout_inline(request);
+
+        assert_eq!(layout.boxes.len(), 2);
+        assert_eq!(layout.lines.len(), 2);
+        assert_eq!(layout.layout.paint_fragments.len(), 0);
+        assert_eq!(
+            layout
+                .boxes
+                .iter()
+                .map(|inline_box| inline_box.line_index)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        assert_eq!(layout.size.width, px(30.0));
+        assert!(layout.size.height >= px(48.0));
+        assert_inline_geometry_is_contained(&layout, layout.size.width);
+    }
+
+    assert_eq!(fontless.all_font_names(), [".SystemUIFont"]);
+    assert!(fontless.font_id(&font("GPUI Inline Objects")).is_err());
 }
