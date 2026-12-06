@@ -1,9 +1,9 @@
 use super::{layout_with_options, set_generic_family, test_system, text_run};
-use crate::text_system::{PreparedBidiText, SourceMap, prepare_bidi_text};
+use crate::text_system::bidi::prepare_bidi_text;
 use gpui::{
-    CaretPosition, InlineBidiScope, InlineBoxRequest, InlineLayoutRequest, InlineTextMetrics,
-    InlineTextStyle, ParagraphDirection, Pixels, PlatformTextSystem, ResolvedDirection, TextAlign,
-    TextLayoutOptions, TextLayoutRequest, UnicodeBidi, VerticalAlign, point, px, size,
+    CaretPosition, InlineBidiScope, InlineLayoutRequest, InlineTextMetrics, ParagraphDirection,
+    Pixels, PlatformTextSystem, ResolvedDirection, TextAlign, TextLayoutOptions, TextLayoutRequest,
+    UnicodeBidi, point, px,
 };
 use gpui_fonts::IBM_PLEX;
 use parley::GenericFamily;
@@ -202,77 +202,6 @@ fn paragraph_direction_preserves_logical_alignment_and_source_endpoint_carets() 
             assert_eq!(hit, expected, "{name}");
         }
     }
-}
-
-#[test]
-fn source_maps_compose_multibyte_removal_and_inserted_controls() {
-    let source = "é  中";
-    let intermediate = "é 中";
-
-    let first = SourceMap {
-        source_to_backend: vec![0, 1, 2, 3, 3, 4, 5, 6],
-        backend_to_source: vec![0, 1, 2, 4, 5, 6, 7],
-    };
-
-    let next = prepare_bidi_text(
-        intermediate,
-        &[text_run(intermediate, IBM_PLEX.family)],
-        &[],
-        &[],
-        ParagraphDirection::LeftToRight,
-        UnicodeBidi::Isolate,
-        &[],
-    );
-
-    let composed = first.then(&next.map);
-
-    assert_eq!(composed.source_to_backend, [6, 7, 8, 9, 9, 10, 11, 12]);
-
-    assert_eq!(
-        composed.backend_to_source,
-        [0, 0, 0, 0, 0, 0, 0, 1, 2, 4, 5, 6, 7, 7, 7, 7]
-    );
-
-    for map in [SourceMap::from_byte_len(0), composed.clone()] {
-        let source_identity = SourceMap::from_byte_len(map.source_to_backend.len() - 1);
-        let backend_identity = SourceMap::from_byte_len(map.backend_to_source.len() - 1);
-
-        assert_eq!(source_identity.then(&map), map);
-        assert_eq!(map.then(&backend_identity), map);
-    }
-
-    assert_eq!(composed.backend_index(usize::MAX), 12);
-    assert_eq!(composed.source_index(usize::MAX), source.len());
-
-    let runs = ["é", " ", " ", "中"].map(|text| text_run(text, IBM_PLEX.family));
-
-    let mut styles = [InlineTextStyle {
-        range: 4..source.len(),
-        font_size: px(20.),
-        line_height: px(28.),
-    }];
-
-    let mut boxes = [InlineBoxRequest {
-        id: 42,
-        index: 4,
-        size: size(px(12.), px(16.)),
-        vertical_align: VerticalAlign::Baseline,
-    }];
-
-    let prepared = PreparedBidiText::remap(next.text, composed, &runs, &styles, &boxes);
-
-    assert_eq!(prepared.run_sources, [0, 1, 3]);
-
-    assert_eq!(
-        prepared.runs.iter().map(|run| run.len).collect::<Vec<_>>(),
-        [8, 1, 6]
-    );
-
-    styles[0].range = 9..12;
-    boxes[0].index = 9;
-
-    assert_eq!(prepared.text_styles, styles);
-    assert_eq!(prepared.inline_boxes, boxes);
 }
 
 #[test]

@@ -65,7 +65,7 @@ pub(super) fn set_generic_family(system: &ParleyTextSystem, generic: GenericFami
     collection.set_generic_families(generic, std::iter::once(family));
 }
 
-fn text_run(text: &str, family: &str) -> TextRun {
+pub(super) fn text_run(text: &str, family: &str) -> TextRun {
     TextRun {
         len: text.len(),
         font: font(family),
