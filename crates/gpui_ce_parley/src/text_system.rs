@@ -1,28 +1,24 @@
 use crate::FontStore;
-use anyhow::{Context as _, Result, bail};
-use fontique::{
-    Attributes, Blob, Collection, CollectionOptions, QueryFamily, QueryFont, SourceCache,
-};
+use anyhow::{Context as _, Result};
+use fontique::Blob;
 use gpui::{
     Bounds, CaretAffinity, CaretMovement, CaretPosition, ColorGlyphKind, Font, FontId, FontMetrics,
-    FontStyle as GpuiFontStyle, FontVariation, GlyphId, GlyphRasterizer, InlineBidiScope,
-    InlineBoxRequest, InlineLayout, InlineLayoutRequest, InlineRangeGeometry, InlineTextMetrics,
-    InlineTextStyle, InlineVisualLine, LineLayout, PaintFragment, PaintStyle, ParagraphDirection,
-    Pixels, PlatformTextLayout, PlatformTextSystem, Point, PositionedInlineBox,
-    PreparedRasterStyle, RasterStyleRequest, RasterizedGlyph, RenderGlyphParams, ResolvedDirection,
-    ShapedGlyph, Size, TextAlign, TextBoundary as Boundary, TextDirection as Direction,
-    TextLayoutOptions, TextLayoutRequest, TextMovement, TextRangeExt, TextRenderingMode, TextRun,
-    TextSelectionKind, UnicodeBidi, VisualDirection, VisualLine, align_inline_boxes,
-    is_paragraph_separator, point, px, size,
+    FontVariation, GlyphId, GlyphRasterizer, InlineBidiScope, InlineBoxRequest, InlineLayout,
+    InlineLayoutRequest, InlineRangeGeometry, InlineTextMetrics, InlineTextStyle, InlineVisualLine,
+    LineLayout, PaintFragment, PaintStyle, ParagraphDirection, Pixels, PlatformTextLayout,
+    PlatformTextSystem, Point, PositionedInlineBox, PreparedRasterStyle, RasterStyleRequest,
+    RasterizedGlyph, RenderGlyphParams, ResolvedDirection, ShapedGlyph, Size, TextAlign,
+    TextBoundary as Boundary, TextDirection as Direction, TextLayoutOptions, TextLayoutRequest,
+    TextMovement, TextRangeExt, TextRenderingMode, TextRun, TextSelectionKind, UnicodeBidi,
+    VisualDirection, VisualLine, align_inline_boxes, is_paragraph_separator, point, px, size,
 };
 use parking_lot::{Mutex, RwLock};
 use parley::setting::Tag;
 use parley::{
     Affinity, Alignment, AlignmentOptions, CHROMIUM_LINE_BREAK_OVERRIDE, Cluster, Cursor,
     FontContext, FontFamily, FontFamilyName, FontFeature, FontFeatures, FontStyle,
-    FontVariation as ParleyFontVariation, FontWeight, FontWidth, GenericFamily, InlineBox,
-    InlineBoxKind, Layout, LayoutContext, Line, LineHeight, PositionedLayoutItem, Selection,
-    StyleProperty,
+    FontVariation as ParleyFontVariation, FontWeight, InlineBox, InlineBoxKind, Layout,
+    LayoutContext, Line, LineHeight, PositionedLayoutItem, Selection, StyleProperty,
 };
 use skrifa::instance::NormalizedCoord;
 use std::{
@@ -38,84 +34,11 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
+mod fonts;
 mod paragraphs;
 
+use fonts::{empty_font_context, family_names, register_font_blobs};
 use paragraphs::{ParagraphLayout, ParleyDocumentLayout, local_range, paragraph_ranges};
-
-/// Creates an empty, unshared font context without discovering system fonts.
-fn empty_font_context() -> FontContext {
-    FontContext {
-        collection: Collection::new(CollectionOptions {
-            shared: false,
-            system_fonts: false,
-        }),
-        source_cache: SourceCache::default(),
-    }
-}
-
-/// Registers font blobs after validating the entire batch.
-/// Returns an error without registering any blobs if one contains no supported font faces.
-fn register_font_blobs(context: &mut FontContext, fonts: &[Blob<u8>]) -> Result<()> {
-    let mut validator = Collection::new(CollectionOptions {
-        shared: false,
-        system_fonts: false,
-    });
-
-    for blob in fonts {
-        if validator.register_fonts(blob.clone(), None).is_empty() {
-            bail!("font data did not contain a supported font face");
-        }
-    }
-
-    for blob in fonts {
-        context.collection.register_fonts(blob.clone(), None);
-    }
-
-    Ok(())
-}
-
-/// Returns sorted, deduplicated names of the available font families.
-fn family_names(context: &mut FontContext) -> Vec<String> {
-    let mut names = context
-        .collection
-        .family_names()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-
-    names.sort_unstable();
-    names.dedup();
-
-    names
-}
-
-/// Returns the first matching face for the ordered families and requested attributes.
-/// Returns `None` when Fontique cannot resolve a face.
-fn resolve_face(
-    context: &mut FontContext,
-    families: &[FontFamilyName<'_>],
-    font: &Font,
-) -> Option<QueryFont> {
-    let style = match font.style {
-        GpuiFontStyle::Normal => FontStyle::Normal,
-        GpuiFontStyle::Italic => FontStyle::Italic,
-        GpuiFontStyle::Oblique => FontStyle::Oblique(None),
-    };
-
-    let mut query = context.collection.query(&mut context.source_cache);
-
-    query.set_families(families.iter().map(|family| match family {
-        FontFamilyName::Named(name) => QueryFamily::Named(name.as_ref()),
-        FontFamilyName::Generic(generic) => QueryFamily::Generic(*generic),
-    }));
-
-    query.set_attributes(Attributes::new(
-        FontWidth::from_percentage(font.width.0),
-        style,
-        FontWeight::new(font.weight.0),
-    ));
-
-    query.first_available_font()
-}
 
 struct ParleyState {
     font_context: FontContext,
@@ -1624,59 +1547,6 @@ impl ParleyTextSystem {
         let _previous_generation = self.font_generation.fetch_add(1, Ordering::Release);
         self.paragraph_cache.lock().clear();
         self.paragraph_result_cache.lock().clear();
-    }
-
-    fn face_families<'a>(&'a self, name: &'a str) -> impl Iterator<Item = FontFamilyName<'a>> {
-        let is_system_font = name == ".SystemUIFont";
-
-        let family = if is_system_font {
-            self.system_fallback_family.as_deref()
-        } else {
-            Some(name)
-        };
-
-        is_system_font
-            .then_some(FontFamilyName::Generic(GenericFamily::SystemUi))
-            .into_iter()
-            .chain(family.map(|family| FontFamilyName::Named(Cow::Borrowed(family))))
-    }
-
-    fn font_families<'a>(
-        &'a self,
-        descriptor: &'a Font,
-    ) -> impl Iterator<Item = FontFamilyName<'a>> {
-        std::iter::once(descriptor.family.as_ref())
-            .chain(
-                descriptor
-                    .fallbacks
-                    .iter()
-                    .flat_map(|fallbacks| fallbacks.fallback_list().iter().map(String::as_str)),
-            )
-            .flat_map(|name| self.face_families(name))
-    }
-
-    fn resolve_canonical_font(&self, descriptor: &Font) -> Result<FontId> {
-        let families = self
-            .font_families(descriptor)
-            .chain(
-                self.fallback_families
-                    .iter()
-                    .flat_map(|name| self.face_families(name)),
-            )
-            .collect::<Vec<_>>();
-
-        let resolved = {
-            let mut state = self.parley.lock();
-
-            resolve_face(&mut state.font_context, &families, descriptor)
-                .with_context(|| format!("Fontique could not resolve '{}'", descriptor.family))?
-        };
-
-        self.font_instances.write().intern_synthesized(
-            resolved.blob,
-            resolved.index,
-            resolved.synthesis,
-        )
     }
 
     fn parley_layout(&self, params: ParleyLayoutParams<'_>) -> Result<ParleyLayoutResult> {
