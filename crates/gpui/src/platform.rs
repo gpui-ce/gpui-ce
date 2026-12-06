@@ -1831,6 +1831,7 @@ mod tests {
                 .into_iter()
                 .collect(),
                 boxes: positioned_boxes,
+                anchors: Vec::new(),
                 alignment_offset: Pixels::ZERO,
             }
         }

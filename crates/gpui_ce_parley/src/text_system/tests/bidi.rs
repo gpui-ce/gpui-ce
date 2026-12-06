@@ -297,6 +297,7 @@ fn bidi_scope_overrides_reverse_visual_order_and_preserve_source_indices() {
                 ..Default::default()
             },
             bidi_scopes: &scopes,
+            anchors: &[],
         });
 
         let native = &layout.layout.platform_layout;

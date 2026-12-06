@@ -1,7 +1,8 @@
 use crate::{
-    Bounds, Font, FontId, GlyphId, InlineBidiScope, InlineBoxRequest, InlineLayoutRequest,
-    InlineTextStyle, InlineVisualLine, Pixels, PlatformTextSystem, Point, SharedString, Size,
-    StrikethroughStyle, TextLayoutOptions, TextLayoutRequest, TextRun, UnderlineStyle, px,
+    Bounds, Font, FontId, GlyphId, InlineAnchorRequest, InlineBidiScope, InlineBoxRequest,
+    InlineLayoutRequest, InlineTextStyle, InlineVisualLine, Pixels, PlatformTextSystem, Point,
+    PositionedInlineAnchor, SharedString, Size, StrikethroughStyle, TextLayoutOptions,
+    TextLayoutRequest, TextRun, UnderlineStyle, px,
 };
 use collections::FxHashMap;
 use palette::Hsla;
@@ -79,6 +80,8 @@ pub struct InlineLayout {
     pub lines: Vec<InlineVisualLine>,
     /// The position of each atomic box.
     pub boxes: Vec<PositionedInlineBox>,
+    /// Static positions for the requested out-of-flow elements.
+    pub anchors: Vec<PositionedInlineAnchor>,
     /// The horizontal offset that aligns every visual line in the layout.
     pub alignment_offset: Pixels,
     /// The natural size of the complete layout.
@@ -1249,6 +1252,7 @@ struct InlineCacheKey {
     runs: SmallVec<[TextRun; 1]>,
     text_styles: Vec<InlineTextStyle>,
     boxes: Vec<InlineBoxRequest>,
+    anchors: Vec<InlineAnchorRequest>,
     font_size: Pixels,
     line_height: Pixels,
     base_font: Font,
@@ -1264,6 +1268,7 @@ impl From<InlineLayoutRequest<'_>> for InlineCacheKey {
             runs: SmallVec::from(request.runs),
             text_styles: request.text_styles.to_vec(),
             boxes: request.boxes.to_vec(),
+            anchors: request.anchors.to_vec(),
             font_size: request.font_size,
             line_height: request.line_height,
             base_font: request.base_font.clone(),
@@ -1281,6 +1286,7 @@ impl AsInlineCacheKeyRef for InlineCacheKey {
             runs: &self.runs,
             text_styles: &self.text_styles,
             boxes: &self.boxes,
+            anchors: &self.anchors,
             font_size: self.font_size,
             line_height: self.line_height,
             base_font: &self.base_font,

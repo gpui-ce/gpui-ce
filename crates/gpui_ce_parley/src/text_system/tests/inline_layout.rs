@@ -80,6 +80,7 @@ pub(super) fn inline_request<'a>(
         text_styles: &[],
         boxes: &[],
         bidi_scopes: &[],
+        anchors: &[],
         options: TextLayoutOptions {
             text_align: TextAlign::Left,
             ..Default::default()

@@ -140,6 +140,7 @@ fn bench_inline_whitespace(criterion: &mut Criterion) {
                 ..Default::default()
             },
             bidi_scopes: &[],
+            anchors: &[],
         };
 
         group.bench_function(format!("{case}_warm"), |bencher| {

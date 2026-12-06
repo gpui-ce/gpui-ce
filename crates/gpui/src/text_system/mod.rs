@@ -135,6 +135,7 @@ mod layout_cache_tests {
                 ..Default::default()
             },
             bidi_scopes: &[],
+            anchors: &[],
         };
 
         let wide = system.layout_inline(request(px(200.0)));

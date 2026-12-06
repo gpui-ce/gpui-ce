@@ -417,6 +417,7 @@ impl InlineParagraphCollector<'_> {
                     runs: &measured_document.runs,
                     text_styles: &measured_document.text_styles,
                     boxes: &measured_document.boxes,
+                    anchors: &[],
                     font_size: base_style.font_size,
                     line_height: base_style.line_height,
                     base_font: &base_style.font,

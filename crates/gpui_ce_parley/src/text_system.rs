@@ -3,11 +3,12 @@ use anyhow::{Context as _, Result};
 use fontique::Blob;
 use fonts::{empty_font_context, family_names, register_font_blobs};
 use gpui::{
-    Bounds, ColorGlyphKind, Font, FontId, FontMetrics, GlyphId, GlyphRasterizer, InlineBidiScope,
-    InlineBoxRequest, InlineLayout, InlineLayoutRequest, InlineTextStyle, InlineVisualLine,
-    LineLayout, Pixels, PlatformTextSystem, PositionedInlineBox, PreparedRasterStyle,
-    RasterStyleRequest, RasterizedGlyph, RenderGlyphParams, ResolvedDirection, Size, TextAlign,
-    TextLayoutRequest, TextRenderingMode, TextRun, WhiteSpace, px,
+    Bounds, ColorGlyphKind, Font, FontId, FontMetrics, GlyphId, GlyphRasterizer,
+    InlineAnchorRequest, InlineBidiScope, InlineBoxRequest, InlineLayout, InlineLayoutRequest,
+    InlineTextStyle, InlineVisualLine, LineLayout, Pixels, PlatformTextSystem,
+    PositionedInlineAnchor, PositionedInlineBox, PreparedRasterStyle, RasterStyleRequest,
+    RasterizedGlyph, RenderGlyphParams, ResolvedDirection, Size, TextAlign, TextLayoutRequest,
+    TextRenderingMode, TextRun, WhiteSpace, px,
 };
 use parking_lot::{Mutex, RwLock};
 use parley::layout::ContentWidths;
@@ -122,6 +123,7 @@ struct ParleyLayoutParams<'a> {
 
 struct ParleyInlineLayoutParams<'a> {
     boxes: &'a [InlineBoxRequest],
+    anchors: &'a [InlineAnchorRequest],
     text_styles: &'a [InlineTextStyle],
     line_height: Pixels,
     base_font: &'a Font,
@@ -134,6 +136,7 @@ struct ParleyLayoutResult {
     layout: LineLayout,
     inline_lines: Vec<InlineVisualLine>,
     inline_boxes: Vec<PositionedInlineBox>,
+    anchors: Vec<PositionedInlineAnchor>,
     size: Size<Pixels>,
     content_widths: ContentWidths,
 }
@@ -424,6 +427,7 @@ impl PlatformTextSystem for ParleyTextSystem {
                 },
                 inline: Some(ParleyInlineLayoutParams {
                     boxes: request.boxes,
+                    anchors: request.anchors,
                     text_styles: request.text_styles,
                     line_height: request.line_height,
                     base_font: request.base_font,
@@ -444,6 +448,7 @@ impl PlatformTextSystem for ParleyTextSystem {
             alignment_offset,
             lines: result.inline_lines,
             boxes: result.inline_boxes,
+            anchors: result.anchors,
             size: result.size,
             min_content_width: px(result.content_widths.min),
             max_content_width: px(result.content_widths.max),
