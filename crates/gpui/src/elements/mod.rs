@@ -6,6 +6,7 @@ mod deferred;
 mod div;
 mod image_cache;
 mod img;
+mod itertools;
 mod list;
 mod surface;
 mod svg;
