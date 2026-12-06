@@ -3,8 +3,8 @@ use super::{test_system, test_system_with_fonts, text_run};
 use crate::{
     test_support::{
         CapturedParagraphs, OVERFLOW_CASES, OVERFLOW_TEXT, OverflowParagraph, ParagraphProbe,
-        SCALE_FACTOR, first_group_color, logical_bounds, open_overflow_paragraph, quads,
-        second_group_color, update_view,
+        SCALE_FACTOR, capture_paragraphs, first_group_color, logical_bounds,
+        open_overflow_paragraph, quads, second_group_color, update_view,
     },
     text_system::ParleyTextSystem,
 };
@@ -13,8 +13,8 @@ use gpui::{
     AnyWindowHandle, Bounds, CaretPosition, Context, FontWeight as GpuiFontWeight, FontWidth,
     HeadlessAppContext, HighlightStyle, Hsla, InlineLayout, IntoElement, LayoutDirection, Pixels,
     PlatformTextSystem, Point, Render, StyledText, TestTextSystem, TextAlign, TextLayout,
-    TextLayoutOptions, TextLayoutRequest, TruncateFrom, Window, WindowHandle, div, font, point,
-    prelude::*, px, relative, size,
+    TextLayoutOptions, TextLayoutRequest, TruncateFrom, UnicodeBidi, Window, WindowHandle, div,
+    font, point, prelude::*, px, relative, size,
 };
 use gpui_fonts::{IBM_PLEX, IBM_PLEX_SEMIBOLD, LILEX, NOTO_SANS};
 
@@ -1573,6 +1573,178 @@ fn inline_flex_run_wraps_like_a_block_beside_a_gutter() {
     }
 }
 
+struct AbsoluteInlineFlow {
+    width: f32,
+    direction: LayoutDirection,
+    positioned: bool,
+    painted: CapturedParagraphs,
+    child_painted: CapturedParagraphs,
+}
+
+impl Render for AbsoluteInlineFlow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut span = div()
+            .inline()
+            .bg(first_group_color())
+            .debug_selector(|| "absolute-flow-span".into())
+            .child("before the anchor ");
+
+        if self.positioned {
+            span = span
+                .child(capture_paragraphs(
+                    div()
+                        .inline()
+                        .absolute()
+                        .w(px(74.))
+                        .h(px(96.))
+                        .m(px(3.))
+                        .text_color(second_group_color())
+                        .debug_selector(|| "absolute-flow-child".into())
+                        .child("absolute child text"),
+                    self.child_painted.clone(),
+                ))
+                .child(
+                    div()
+                        .inline_flex()
+                        .absolute()
+                        .left(px(19.))
+                        .size(px(6.))
+                        .debug_selector(|| "absolute-flow-left".into()),
+                )
+                .child(
+                    div()
+                        .inline_flex()
+                        .absolute()
+                        .top(px(15.))
+                        .size(px(8.))
+                        .debug_selector(|| "absolute-flow-top".into()),
+                );
+        }
+
+        span = span.child("after the anchor and several more words");
+
+        div().size_full().items_start().child(capture_paragraphs(
+            div()
+                .block()
+                .relative()
+                .w(px(self.width))
+                .direction(self.direction)
+                .font_family(IBM_PLEX.family)
+                .text_size(px(16.))
+                .line_height(px(24.))
+                .debug_selector(|| "absolute-flow-paragraph".into())
+                .child(span),
+            self.painted.clone(),
+        ))
+    }
+}
+
+#[test]
+fn absolute_inline_children_follow_native_static_anchors_without_changing_flow() {
+    let mut cx = headless();
+    let painted: CapturedParagraphs = Rc::default();
+    let child_painted: CapturedParagraphs = Rc::default();
+
+    let window = cx
+        .open_window(size(px(380.), px(360.)), |window, cx| {
+            window.set_scale_factor(SCALE_FACTOR);
+
+            cx.new(|_| AbsoluteInlineFlow {
+                width: 240.,
+                direction: LayoutDirection::LeftToRight,
+                positioned: false,
+                painted: painted.clone(),
+                child_painted: child_painted.clone(),
+            })
+        })
+        .unwrap();
+
+    for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+        let mut anchor_rows = Vec::new();
+
+        for width in [240., 94., 240.] {
+            update_view(&mut cx, window, |view| {
+                view.width = width;
+                view.direction = direction;
+                view.positioned = false;
+            });
+
+            let plain_paragraph = debug_bounds(&mut cx, window.into(), "absolute-flow-paragraph");
+            let plain_span = debug_bounds(&mut cx, window.into(), "absolute-flow-span");
+            let plain_regions = quads(&mut cx, window.into(), first_group_color());
+            let plain_layout = painted.borrow()[0].1.clone();
+
+            update_view(&mut cx, window, |view| view.positioned = true);
+
+            let paragraph = debug_bounds(&mut cx, window.into(), "absolute-flow-paragraph");
+            let span = debug_bounds(&mut cx, window.into(), "absolute-flow-span");
+            let child = debug_bounds(&mut cx, window.into(), "absolute-flow-child");
+            let captured = painted.borrow();
+            let layout = &captured[0].1;
+
+            assert_eq!(layout.lines, plain_layout.lines);
+            assert_eq!(layout.size, plain_layout.size);
+            assert_eq!(layout.layout.visual_lines, plain_layout.layout.visual_lines);
+            assert_eq!(paragraph, plain_paragraph);
+            assert_eq!(span, plain_span);
+
+            assert_eq!(
+                quads(&mut cx, window.into(), first_group_color()),
+                plain_regions
+            );
+
+            assert!(layout.boxes.is_empty());
+            assert_eq!(layout.anchors.len(), 3);
+
+            let [anchor, left_anchor, top_anchor] = layout.anchors.as_slice() else {
+                unreachable!();
+            };
+
+            assert_eq!(
+                anchor.direction.is_rtl(),
+                direction == LayoutDirection::RightToLeft
+            );
+
+            anchor_rows.push(anchor.origin.y);
+
+            let margin_edge = if anchor.direction.is_rtl() {
+                child.right() + px(3.)
+            } else {
+                child.origin.x - px(3.)
+            };
+
+            let origin = paragraph.origin;
+            assert!((margin_edge - origin.x - anchor.origin.x).abs() < px(1.));
+            assert!((child.origin.y - px(3.) - origin.y - anchor.origin.y).abs() < px(1.));
+
+            let left = debug_bounds(&mut cx, window.into(), "absolute-flow-left");
+            let top = debug_bounds(&mut cx, window.into(), "absolute-flow-top");
+
+            assert!((left.origin.x - span.origin.x - px(19.)).abs() < px(1.));
+            assert!((top.origin.y - span.origin.y - px(15.)).abs() < px(1.));
+            assert!((left.origin.y - origin.y - left_anchor.origin.y).abs() < px(1.));
+
+            let top_edge = if top_anchor.direction.is_rtl() {
+                top.right()
+            } else {
+                top.origin.x
+            };
+
+            assert!((top_edge - origin.x - top_anchor.origin.x).abs() < px(1.));
+
+            let child_layouts = child_painted.borrow();
+
+            assert_eq!(child_layouts.len(), 1);
+            assert_eq!(child_layouts[0].0.as_ref(), "absolute child text");
+            assert!(!child_layouts[0].1.lines.is_empty());
+            assert!(!child_layouts[0].1.layout.paint_fragments.is_empty());
+        }
+
+        assert!(anchor_rows[1] > anchor_rows[0]);
+        assert_eq!(anchor_rows[0], anchor_rows[2]);
+    }
+}
+
 struct InlinePositioningInsets {
     width: f32,
     direction: LayoutDirection,
@@ -1740,4 +1912,83 @@ fn debug_bounds(
     selector: &str,
 ) -> Bounds<Pixels> {
     cx.debug_bounds(window, selector).unwrap().unwrap()
+}
+
+struct AbsoluteBesideBox {
+    painted: CapturedParagraphs,
+}
+
+impl Render for AbsoluteBesideBox {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().items_start().child(capture_paragraphs(
+            div()
+                .block()
+                .w(px(220.))
+                .font_family(IBM_PLEX.family)
+                .line_height(px(24.))
+                .whitespace_pre_line()
+                .debug_selector(|| "box-anchor-paragraph".into())
+                .child("first row\n")
+                .child(
+                    div()
+                        .inline()
+                        .unicode_bidi(UnicodeBidi::Isolate)
+                        .child("before   \t")
+                        .child(
+                            div()
+                                .inline_flex()
+                                .absolute()
+                                .size(px(7.))
+                                .debug_selector(|| "before-box".into()),
+                        )
+                        .child(
+                            div()
+                                .inline_flex()
+                                .size(px(26.))
+                                .debug_selector(|| "in-flow-box".into()),
+                        )
+                        .child(
+                            div()
+                                .inline_flex()
+                                .absolute()
+                                .size(px(7.))
+                                .debug_selector(|| "after-box".into()),
+                        )
+                        .child("after"),
+                ),
+            self.painted.clone(),
+        ))
+    }
+}
+
+#[test]
+fn absolute_anchors_follow_box_order_after_whitespace_and_bidi_mapping() {
+    let mut cx = headless();
+    let painted: CapturedParagraphs = Rc::default();
+
+    let window = cx
+        .open_window(size(px(300.), px(200.)), |window, cx| {
+            window.set_scale_factor(SCALE_FACTOR);
+
+            cx.new(|_| AbsoluteBesideBox {
+                painted: painted.clone(),
+            })
+        })
+        .unwrap();
+
+    cx.run_until_parked();
+
+    let captured = painted.borrow();
+    let layout = &captured[0].1;
+    let paragraph = debug_bounds(&mut cx, window.into(), "box-anchor-paragraph");
+    let before = debug_bounds(&mut cx, window.into(), "before-box");
+    let after = debug_bounds(&mut cx, window.into(), "after-box");
+    let in_flow = debug_bounds(&mut cx, window.into(), "in-flow-box");
+
+    let second_row = paragraph.origin.y + layout.lines[1].origin.y;
+
+    assert_close(before.origin.x, in_flow.origin.x, "anchor before the box");
+    assert_close(after.origin.x, in_flow.right(), "anchor after the box");
+    assert_close(before.origin.y, second_row, "anchor row offset");
+    assert_close(after.origin.y, second_row, "anchor row offset");
 }

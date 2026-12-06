@@ -1,10 +1,11 @@
 use crate::elements::div::ScrollHandle;
 use crate::elements::text::{InlineIntrinsicWidth, TruncationCandidate, measure_inline_text};
 use crate::{
-    App, AvailableSpace, Bounds, Display, InlineBidiScope, InlineBoxRequest, InlineBoxStyle,
-    InlineLayout, InlineLayoutRequest, InlineTextStyle, LayoutId, Pixels, Point, Position,
-    SharedString, Size, Style, TextLayout, TextLayoutOptions, TextLayoutTruncation, TextRun,
-    TextStyle, UnicodeBidi, WhiteSpace, Window, WindowTextSystem, place_inline_layout, size,
+    App, AvailableSpace, Bounds, Display, InlineAnchorRequest, InlineBidiScope, InlineBoxRequest,
+    InlineBoxStyle, InlineLayout, InlineLayoutRequest, InlineTextStyle, LayoutId, Pixels, Point,
+    Position, SharedString, Size, Style, TextLayout, TextLayoutOptions, TextLayoutTruncation,
+    TextRun, TextStyle, UnicodeBidi, WhiteSpace, Window, WindowTextSystem, place_inline_layout,
+    size,
 };
 
 use collections::FxHashMap;
@@ -76,6 +77,8 @@ struct InlineDocument {
     text_styles: Vec<InlineTextStyle>,
     boxes: Vec<InlineBoxRequest>,
     box_layout_ids: Vec<LayoutId>,
+    anchors: Vec<InlineAnchorRequest>,
+    anchor_layout_ids: Vec<LayoutId>,
     spans: Vec<InlineSpan>,
 }
 
@@ -111,6 +114,7 @@ impl InlineDocument {
                 let layout = text_system.layout_inline(InlineLayoutRequest {
                     text_styles: &document.text_styles,
                     bidi_scopes: &bidi_scopes,
+                    anchors: &[],
                     ..probe
                 });
 
@@ -183,6 +187,51 @@ struct InlineParagraph {
 impl InlineParagraph {
     fn measurement(&self) -> Option<Ref<'_, InlineParagraphMeasurement>> {
         Ref::filter_map(self.measurement.borrow(), Option::as_ref).ok()
+    }
+
+    fn layout_origin(&self, layout: &InlineLayout, window: &mut Window) -> Point<Pixels> {
+        let origin = window.layout_bounds(self.layout_id).origin;
+
+        place_inline_layout(origin, layout.alignment_offset, window).origin
+    }
+
+    fn place_anchors(&self, window: &mut Window) {
+        let Some(measurement) = self.measurement() else {
+            return;
+        };
+
+        if measurement.layout.anchors.is_empty() {
+            return;
+        }
+
+        let origin = self.layout_origin(&measurement.layout, window);
+
+        for anchor in &measurement.layout.anchors {
+            let child_id = self.document.anchor_layout_ids[anchor.id];
+            let (auto_x, auto_y, margin) = window.inline_absolute_metrics(child_id);
+
+            if !auto_x && !auto_y {
+                continue;
+            }
+
+            let mut bounds = window.layout_bounds(child_id);
+            let anchor_origin = origin + anchor.origin;
+
+            if auto_x {
+                bounds.origin.x = if anchor.direction.is_rtl() {
+                    anchor_origin.x - margin.right - bounds.size.width
+                } else {
+                    anchor_origin.x + margin.left
+                };
+            }
+
+            if auto_y {
+                bounds.origin.y = anchor_origin.y + margin.top;
+            }
+
+            bounds.origin = window.pixel_snap_point(bounds.origin);
+            window.place_inline(child_id, bounds, None);
+        }
     }
 }
 
@@ -267,6 +316,18 @@ impl InlineParagraphCollector<'_> {
                     .push((layout_id, *containing));
             } else {
                 self.frame_state.flow_child_layout_ids.push(layout_id);
+            }
+
+            if matches!(display, Display::Inline | Display::InlineFlex) {
+                let document = &mut self.current_document;
+
+                document.anchors.push(InlineAnchorRequest {
+                    id: document.anchor_layout_ids.len(),
+                    index: document.text.len(),
+                    boxes_before: document.boxes.len(),
+                });
+
+                document.anchor_layout_ids.push(layout_id);
             }
 
             return;
@@ -378,6 +439,9 @@ impl InlineParagraphCollector<'_> {
 
     fn finish_paragraph(&mut self) {
         if self.current_document.text.is_empty() && self.current_document.boxes.is_empty() {
+            self.current_document.anchors.clear();
+            self.current_document.anchor_layout_ids.clear();
+
             return;
         }
 
@@ -427,7 +491,7 @@ impl InlineParagraphCollector<'_> {
                     runs: &measured_document.runs,
                     text_styles: &measured_document.text_styles,
                     boxes: &measured_document.boxes,
-                    anchors: &[],
+                    anchors: &measured_document.anchors,
                     font_size: base_style.font_size,
                     line_height: base_style.line_height,
                     base_font: &base_style.font,
@@ -540,12 +604,10 @@ impl InlineDivFrameState {
             let Some(measurement) = paragraph.measurement() else {
                 continue;
             };
-            let origin = window.layout_bounds(paragraph.layout_id).origin;
+
             let layout = &measurement.layout;
             let document = &measurement.document;
-
-            let placement = place_inline_layout(origin, layout.alignment_offset, window);
-            let origin = origin + placement.delta;
+            let origin = paragraph.layout_origin(layout, window);
 
             for inline_box in &layout.boxes {
                 window.place_inline(
@@ -617,6 +679,10 @@ impl InlineDivFrameState {
 
         for (child, containing) in &self.absolute_containing_blocks {
             window.layout_inline_absolute_child(*child, *containing, cx);
+        }
+
+        for paragraph in &self.paragraphs {
+            paragraph.place_anchors(window);
         }
 
         if let Some(scroll_handle) = scroll_handle {

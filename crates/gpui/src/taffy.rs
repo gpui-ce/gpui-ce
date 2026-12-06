@@ -388,6 +388,30 @@ impl TaffyLayoutEngine {
         )
     }
 
+    pub(crate) fn inline_absolute_metrics(
+        &self,
+        node_id: LayoutId,
+        scale: f32,
+    ) -> (bool, bool, Edges<Pixels>) {
+        let style = self.taffy.style(node_id.into()).expect(EXPECT_MESSAGE);
+        let margin = self
+            .taffy
+            .layout(node_id.into())
+            .expect(EXPECT_MESSAGE)
+            .margin;
+
+        (
+            style.inset.left.is_auto() && style.inset.right.is_auto(),
+            style.inset.top.is_auto() && style.inset.bottom.is_auto(),
+            Edges {
+                top: Pixels(margin.top / scale),
+                right: Pixels(margin.right / scale),
+                bottom: Pixels(margin.bottom / scale),
+                left: Pixels(margin.left / scale),
+            },
+        )
+    }
+
     /// Places a detached inline box, invalidating cached positions of its descendants.
     pub(crate) fn place_inline(&mut self, node_id: LayoutId, bounds: Bounds<Pixels>, scale: f32) {
         self.clear_cached_bounds(node_id);
