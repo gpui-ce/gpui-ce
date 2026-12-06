@@ -144,6 +144,7 @@ fn automatic_optical_sizing_tracks_logical_default_and_inline_sizes() {
         range: 6..text.len(),
         font_size: px(48.0),
         line_height: px(52.0),
+        white_space: None,
     }];
     let inline = system.layout_inline(InlineLayoutRequest {
         text_styles: &text_styles,

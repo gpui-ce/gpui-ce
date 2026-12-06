@@ -1,9 +1,9 @@
 use super::{layout_with_options, set_generic_family, test_system, text_run};
-use crate::text_system::bidi::prepare_bidi_text;
+use crate::text_system::bidi::{PreparedTextKind, prepare_bidi_text};
 use gpui::{
     CaretPosition, InlineBidiScope, InlineLayoutRequest, ParagraphDirection, Pixels,
     PlatformTextSystem, ResolvedDirection, TextAlign, TextLayoutOptions, TextLayoutRequest,
-    UnicodeBidi, font, point, px,
+    UnicodeBidi, WhiteSpace, font, point, px,
 };
 use gpui_fonts::IBM_PLEX;
 use parley::GenericFamily;
@@ -260,7 +260,7 @@ fn isolate_override_inserts_css_controls() {
                 ..Default::default()
             },
             scope.as_slice(),
-            true,
+            PreparedTextKind::Raw,
         )
         .unwrap();
 
@@ -290,7 +290,7 @@ fn bidi_scope_overrides_reverse_visual_order_and_preserve_source_indices() {
             text_styles: &[],
             line_height: px(24.0),
             base_font: &font(IBM_PLEX.family),
-            wrap: true,
+            white_space: WhiteSpace::PreWrap,
             options: TextLayoutOptions {
                 alignment_width,
                 direction: ParagraphDirection::LeftToRight,

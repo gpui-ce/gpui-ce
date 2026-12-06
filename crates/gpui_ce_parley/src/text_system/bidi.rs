@@ -11,17 +11,13 @@ use std::{cmp::Reverse, ops::Range};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct SourceMap {
-    source_to_backend: Vec<usize>,
-    backend_to_source: Vec<usize>,
-    box_ranges: Vec<Range<usize>>,
+    pub(super) source_to_backend: Vec<usize>,
+    pub(super) backend_to_source: Vec<usize>,
+    pub(super) box_ranges: Vec<Range<usize>>,
 }
 
 impl SourceMap {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Reserved for composing preparation stages.")
-    )]
-    fn then(&self, next: &Self) -> Self {
+    pub(super) fn then(&self, next: &Self) -> Self {
         Self {
             source_to_backend: self
                 .source_to_backend
@@ -37,14 +33,14 @@ impl SourceMap {
         }
     }
 
-    fn source_index(&self, backend_idx: usize) -> usize {
+    pub(super) fn source_index(&self, backend_idx: usize) -> usize {
         self.backend_to_source
             .get(backend_idx)
             .copied()
             .unwrap_or_else(|| *self.backend_to_source.last().unwrap_or(&0))
     }
 
-    fn backend_index(&self, source_idx: usize) -> usize {
+    pub(super) fn backend_index(&self, source_idx: usize) -> usize {
         self.source_to_backend
             .get(source_idx)
             .copied()
@@ -74,11 +70,11 @@ impl SourceMap {
         self.source_index(range.start)..self.source_index(range.end)
     }
 
-    fn backend_range(&self, range: Range<usize>) -> Range<usize> {
+    pub(super) fn backend_range(&self, range: Range<usize>) -> Range<usize> {
         self.backend_index(range.start)..self.backend_index(range.end)
     }
 
-    fn backend_index_after_boxes(&self, source_idx: usize) -> usize {
+    pub(super) fn backend_index_after_boxes(&self, source_idx: usize) -> usize {
         let index = self.backend_index(source_idx);
         let box_idx = self.box_ranges.partition_point(|range| range.start < index);
 
@@ -168,6 +164,37 @@ impl SourceMappedLayout {
 impl PlatformTextLayout for SourceMappedLayout {
     fn native_lines(&self) -> Option<&[InlineVisualLine]> {
         self.inner.native_lines()
+    }
+
+    fn displayed_line_text(&self, line_idx: usize, _source: &str) -> Option<String> {
+        if !self.inner.native_geometry {
+            return None;
+        }
+
+        let range = self.inner.layout.get(line_idx)?.text_range();
+        let text = self.inner.text.get(range.clone())?;
+        let line = text
+            .char_indices()
+            .filter_map(|(offset, character)| {
+                let idx = range.start + offset;
+                let start = self.map.source_index(idx);
+                let end = self.map.source_index(idx + character.len_utf8());
+                let box_idx = self
+                    .map
+                    .box_ranges
+                    .partition_point(|range| range.end <= idx);
+
+                (start < end
+                    && !self
+                        .map
+                        .box_ranges
+                        .get(box_idx)
+                        .is_some_and(|range| range.contains(&idx)))
+                .then_some(character)
+            })
+            .collect();
+
+        Some(line)
     }
 
     fn visual_line_index(&self, caret: CaretPosition) -> usize {
@@ -407,6 +434,13 @@ fn controls_for_scope(
     Some((if direction.is_rtl() { rtl } else { ltr }, close))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PreparedTextKind {
+    Raw,
+    Inline,
+    FormattedInline,
+}
+
 pub(super) fn prepare_bidi_text(
     text: &str,
     runs: &[TextRun],
@@ -414,7 +448,7 @@ pub(super) fn prepare_bidi_text(
     inline_boxes: &[InlineBoxRequest],
     options: TextLayoutOptions,
     bidi_scopes: &[InlineBidiScope],
-    insert_base_direction_marker: bool,
+    kind: PreparedTextKind,
 ) -> Result<PreparedBidiText> {
     // Declaration order breaks ties between insertions at the same byte offset.
     #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -518,7 +552,9 @@ pub(super) fn prepare_bidi_text(
         backend_to_source.extend(std::iter::repeat_n(source_idx, character.len_utf8()));
     };
 
-    if insert_base_direction_marker && let Some(root_direction) = root_direction {
+    if kind == PreparedTextKind::Raw
+        && let Some(root_direction) = root_direction
+    {
         let marker = match root_direction {
             ResolvedDirection::LeftToRight => '\u{200e}',
             ResolvedDirection::RightToLeft => '\u{200f}',
@@ -542,22 +578,24 @@ pub(super) fn prepare_bidi_text(
 
         source_to_backend[source_idx] = prepared.len();
 
-        let box_start = prepared.len();
+        if kind != PreparedTextKind::FormattedInline {
+            let box_start = prepared.len();
 
-        while let Some(inline_box) =
-            inline_boxes.next_if(|inline_box| inline_box.index == source_idx)
-        {
-            inline_box.index = prepared.len();
-            append_synthetic(
-                '\u{fffc}',
-                source_idx,
-                &mut prepared,
-                &mut backend_to_source,
-            );
-        }
+            while let Some(inline_box) =
+                inline_boxes.next_if(|inline_box| inline_box.index == source_idx)
+            {
+                inline_box.index = prepared.len();
+                append_synthetic(
+                    '\u{fffc}',
+                    source_idx,
+                    &mut prepared,
+                    &mut backend_to_source,
+                );
+            }
 
-        if box_start < prepared.len() {
-            box_ranges.push(box_start..prepared.len());
+            if box_start < prepared.len() {
+                box_ranges.push(box_start..prepared.len());
+            }
         }
 
         while let Some((_idx, _phase, _boundary, _order, control)) =
@@ -570,6 +608,23 @@ pub(super) fn prepare_bidi_text(
 
         if source_idx == text.len() {
             break;
+        }
+
+        if kind == PreparedTextKind::FormattedInline
+            && let Some(inline_box) =
+                inline_boxes.next_if(|inline_box| inline_box.index == source_idx)
+        {
+            debug_assert_eq!(character, '\u{fffc}');
+            inline_box.index = prepared.len();
+            let range = prepared.len()..prepared.len() + character.len_utf8();
+
+            if let Some(previous) = box_ranges.last_mut()
+                && previous.end == range.start
+            {
+                previous.end = range.end;
+            } else {
+                box_ranges.push(range);
+            }
         }
 
         prepared.push(character);
@@ -603,7 +658,11 @@ pub(super) fn prepare_bidi_text(
     })
 }
 
-fn remap_runs(text: &str, map: &SourceMap, source_runs: &[TextRun]) -> (Vec<TextRun>, Vec<usize>) {
+pub(super) fn remap_runs(
+    text: &str,
+    map: &SourceMap,
+    source_runs: &[TextRun],
+) -> (Vec<TextRun>, Vec<usize>) {
     let last_source_byte = map.source_to_backend.len().saturating_sub(2);
     let mut source_end = 0;
     let mut backend_end = 0;
@@ -640,7 +699,7 @@ fn remap_runs(text: &str, map: &SourceMap, source_runs: &[TextRun]) -> (Vec<Text
 
 #[cfg(test)]
 mod tests {
-    use super::{SourceMap, prepare_bidi_text, remap_runs};
+    use super::{PreparedTextKind, SourceMap, prepare_bidi_text, remap_runs};
     use crate::text_system::tests::text_run;
     use gpui::{ParagraphDirection, TextLayoutOptions, UnicodeBidi};
     use gpui_fonts::IBM_PLEX;
@@ -675,7 +734,7 @@ mod tests {
                 ..Default::default()
             },
             &[],
-            true,
+            PreparedTextKind::Raw,
         )
         .unwrap();
 

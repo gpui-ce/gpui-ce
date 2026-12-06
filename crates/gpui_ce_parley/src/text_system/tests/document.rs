@@ -487,6 +487,7 @@ fn paragraph_inline_layout_preserves_styles_empty_rows_and_boundary_boxes() {
         range: split..text.len(),
         font_size: px(26.),
         line_height: px(48.),
+        white_space: None,
     }];
     let separator = text.find('\r').unwrap();
     let box_size = size(px(10.), px(12.));

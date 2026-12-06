@@ -5,11 +5,12 @@ use crate::text_system::native_layout::ParleyLayout;
 use crate::text_system::shaping::inline_visual_line;
 use crate::text_system::{ParleyState, ParleyTextSystem, run_ranges};
 use gpui::{
-    CaretPosition, Font, FontFeatures as GpuiFontFeatures, InlineBoxRequest, InlineBoxStyle,
-    InlineLayout, InlineLayoutRequest, InlineTextStyle, LineLayout, ParagraphDirection, Pixels,
-    PlatformTextSystem, Size, TestTextSystem, TextAlign, TextBoundary as Boundary,
-    TextDirection as Direction, TextLayoutOptions, TextRun, TextSelectionKind, UnicodeBidi,
-    VerticalAlign, font, hsla, is_paragraph_separator, point, px, size,
+    CaretPosition, Font, FontFeatures as GpuiFontFeatures, InlineBidiScope, InlineBoxRequest,
+    InlineBoxStyle, InlineLayout, InlineLayoutRequest, InlineTextStyle, LineLayout,
+    ParagraphDirection, Pixels, PlatformTextSystem, ResolvedDirection, Size, TestTextSystem,
+    TextAlign, TextBoundary as Boundary, TextDirection as Direction, TextLayoutOptions, TextRun,
+    TextSelectionKind, UnicodeBidi, VerticalAlign, WhiteSpace, font, hsla, is_paragraph_separator,
+    point, px, size,
 };
 use gpui_fonts::{IBM_PLEX, LILEX, SOURCE_SERIF};
 use parley::LineHeight;
@@ -73,7 +74,7 @@ pub(super) fn inline_request<'a>(
         text,
         runs,
         base_font,
-        wrap: true,
+        white_space: WhiteSpace::PreWrap,
         font_size: px(18.),
         line_height: px(24.),
         text_styles: &[],
@@ -83,6 +84,202 @@ pub(super) fn inline_request<'a>(
             text_align: TextAlign::Left,
             ..Default::default()
         },
+    }
+}
+
+#[test]
+fn inline_whitespace_modes_control_breaks() {
+    let system = test_system();
+    let font = font(IBM_PLEX.family);
+    let text = "  café\t \r\n  beta   ";
+    let runs = [TextRun {
+        len: text.len(),
+        font: font.clone(),
+        ..Default::default()
+    }];
+    let request = inline_request(text, &runs, &font);
+
+    for (mode, expected) in [
+        (WhiteSpace::Normal, vec!["café beta"]),
+        (WhiteSpace::Nowrap, vec!["café beta"]),
+        (WhiteSpace::Pre, vec!["  café\t \r\n", "  beta   "]),
+        (WhiteSpace::PreWrap, vec!["  café\t \r\n", "  beta   "]),
+        (WhiteSpace::PreLine, vec!["café\r\n", "beta"]),
+        (WhiteSpace::BreakSpaces, vec!["  café\t \r\n", "  beta   "]),
+    ] {
+        let layout = system.layout_inline(InlineLayoutRequest {
+            white_space: mode,
+            ..request
+        });
+        let native = &layout.layout.platform_layout;
+        let lines: Vec<_> = (0..native.line_count())
+            .map(|idx| native.displayed_line_text(idx, text).unwrap())
+            .collect();
+
+        assert_eq!(lines, expected, "{mode:?}");
+        assert_eq!(native.len(), text.len());
+
+        let narrow = system.layout_inline(InlineLayoutRequest {
+            white_space: mode,
+            options: TextLayoutOptions {
+                wrap_width: Some(px(48.)),
+                ..request.options
+            },
+            ..request
+        });
+
+        if !mode.wraps() {
+            assert_eq!(narrow.lines.len(), layout.lines.len(), "{mode:?}");
+        }
+
+        if mode == WhiteSpace::BreakSpaces {
+            assert!(narrow.lines.len() > layout.lines.len());
+        }
+    }
+}
+
+#[test]
+fn whitespace_spans_preserve_breaks_and_share_collapsed_spaces() {
+    let system = test_system();
+    let font = font(IBM_PLEX.family);
+    let text = "  plain \t  pre  \r\n next  tail  ";
+    let runs = [text_run(text, IBM_PLEX.family)];
+    let styles = [InlineTextStyle {
+        range: text.find("pre").unwrap()..text.find("tail").unwrap() - 2,
+        font_size: px(18.),
+        line_height: px(24.),
+        white_space: Some(WhiteSpace::Pre),
+    }];
+    let layout = system.layout_inline(InlineLayoutRequest {
+        white_space: WhiteSpace::Normal,
+        text_styles: &styles,
+        ..inline_request(text, &runs, &font)
+    });
+    let native = &layout.layout.platform_layout;
+
+    assert_eq!(native.line_count(), 2);
+    assert_eq!(
+        native.displayed_line_text(0, text).as_deref(),
+        Some("plain pre  \r\n")
+    );
+    assert_eq!(
+        native.displayed_line_text(1, text).as_deref(),
+        Some(" next tail")
+    );
+
+    let text = "wide    word";
+    let runs = [text_run(text, IBM_PLEX.family)];
+    let styles = [InlineTextStyle {
+        range: 5..8,
+        font_size: px(18.),
+        line_height: px(24.),
+        white_space: Some(WhiteSpace::Normal),
+    }];
+
+    for unicode_bidi in [UnicodeBidi::Normal, UnicodeBidi::Isolate] {
+        let layout = system.layout_inline(InlineLayoutRequest {
+            white_space: WhiteSpace::Nowrap,
+            text_styles: &styles,
+            options: TextLayoutOptions {
+                wrap_width: Some(px(46.)),
+                direction: ParagraphDirection::LeftToRight,
+                unicode_bidi,
+                ..Default::default()
+            },
+            ..inline_request(text, &runs, &font)
+        });
+
+        assert_eq!(layout.lines.len(), 2, "{unicode_bidi:?}");
+    }
+
+    let text = " \t\r\n ";
+    let runs = [text_run(text, IBM_PLEX.family)];
+    let layout = system.layout_inline(InlineLayoutRequest {
+        white_space: WhiteSpace::Normal,
+        ..inline_request(text, &runs, &font)
+    });
+
+    assert_eq!(layout.layout.len, text.len());
+    assert_eq!(layout.lines.len(), 1);
+    assert_eq!(
+        layout
+            .layout
+            .platform_layout
+            .displayed_line_text(0, text)
+            .as_deref(),
+        Some("")
+    );
+}
+
+#[test]
+fn collapse_keeps_authored_offsets_and_paint_across_bidi_boxes_and_caches() {
+    let system = test_system();
+    let font = font(IBM_PLEX.family);
+
+    for (text, color, width) in [
+        ("  café\t  beta  ", hsla(0., 1., 0.5, 1.), 250.),
+        ("café beta", hsla(0.66, 1., 0.5, 1.), 180.),
+        ("  café\t  beta  ", hsla(0.33, 1., 0.5, 1.), 250.),
+    ] {
+        let beta = text.find("beta").unwrap();
+        let gap = text.find('é').unwrap() + 'é'.len_utf8();
+
+        let runs = [
+            TextRun {
+                len: gap,
+                font: font.clone(),
+                ..Default::default()
+            },
+            TextRun {
+                len: text.len() - gap,
+                font: font.clone(),
+                color,
+                ..Default::default()
+            },
+        ];
+        let boxes = [
+            box_request(21, beta, size(px(7.), px(8.)), VerticalAlign::Baseline),
+            box_request(22, beta, size(px(7.), px(8.)), VerticalAlign::Baseline),
+        ];
+        let scopes = [InlineBidiScope {
+            range: 0..text.len(),
+            direction: ResolvedDirection::LeftToRight,
+            unicode_bidi: UnicodeBidi::Isolate,
+        }];
+
+        let layout = system.layout_inline(InlineLayoutRequest {
+            white_space: WhiteSpace::Normal,
+            boxes: &boxes,
+            bidi_scopes: &scopes,
+            options: TextLayoutOptions {
+                wrap_width: Some(px(width)),
+                ..Default::default()
+            },
+            ..inline_request(text, &runs, &font)
+        });
+        let native = &layout.layout.platform_layout;
+
+        assert_eq!(
+            native.displayed_line_text(0, text).as_deref(),
+            Some("café beta")
+        );
+        assert_eq!(layout.boxes.len(), 2);
+        assert_eq!(layout.boxes[0].id, 21);
+        assert_eq!(layout.boxes[1].id, 22);
+        assert!(
+            layout
+                .layout
+                .paint_fragments
+                .iter()
+                .any(|fragment| fragment.source_run == 1 && fragment.style.color == color)
+        );
+
+        let bounds = native.inline_geometry(beta..beta + 1).unwrap()[0].bounds;
+        let hit = native
+            .byte_index_from_pixel_point(bounds.center(), px(24.))
+            .unwrap();
+
+        assert_eq!(hit, beta);
     }
 }
 
@@ -282,6 +479,7 @@ fn inline_content_extents_follow_fonts_independently_of_line_height() {
         range: 14..15,
         font_size: px(30.),
         line_height: px(40.),
+        white_space: None,
     };
 
     for (pieces, line_height, style) in [
@@ -416,6 +614,7 @@ fn inline_interaction_uses_native_rows_and_wrap_affinities() {
         range: 6..15,
         font_size: px(30.),
         line_height: px(46.),
+        white_space: None,
     }];
 
     let layout = system.layout_inline(InlineLayoutRequest {
@@ -684,6 +883,7 @@ fn middle_aligned_box_uses_its_enclosing_span() {
                 font: font.clone(),
                 font_size,
                 line_height: px(40.),
+                white_space: None,
             }),
             ..box_request(0, 0, size(px(16.), px(18.)), VerticalAlign::Middle)
         }];
