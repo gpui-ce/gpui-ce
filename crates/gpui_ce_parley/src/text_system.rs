@@ -12,6 +12,7 @@ use gpui::{
 use parking_lot::{Mutex, RwLock};
 use parley::{FontContext, LayoutContext};
 use shaping::{ParagraphCache, ParagraphResultCache};
+
 use std::{
     borrow::Cow,
     collections::{HashMap, VecDeque},
@@ -28,6 +29,7 @@ mod shaping;
 
 struct ParleyState {
     font_context: FontContext,
+    box_font_context: Option<FontContext>,
     layout_context: LayoutContext<ParleyBrush>,
 }
 
@@ -159,6 +161,7 @@ impl ParleyState {
     fn new() -> Self {
         Self {
             font_context: empty_font_context(),
+            box_font_context: None,
             layout_context: LayoutContext::new(),
         }
     }

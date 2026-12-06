@@ -55,7 +55,7 @@ pub(super) fn family_names(context: &mut FontContext) -> Vec<String> {
 
 /// Returns the first matching face for the ordered families and requested attributes.
 /// Returns `None` when Fontique cannot resolve a face.
-fn resolve_face(
+pub(super) fn resolve_face(
     context: &mut FontContext,
     families: &[FontFamilyName<'_>],
     font: &Font,
