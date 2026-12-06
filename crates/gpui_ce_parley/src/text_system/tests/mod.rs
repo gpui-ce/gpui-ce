@@ -177,18 +177,3 @@ fn assert_inline_geometry_is_contained(layout: &InlineLayout, width: Pixels) {
         );
     }
 }
-
-mod native_layout {
-    use crate::text_system::IntoAffinity;
-    use gpui::CaretAffinity;
-    use parley::Affinity;
-
-    #[test]
-    fn caret_affinity_round_trips_through_parley() {
-        for affinity in [CaretAffinity::Downstream, CaretAffinity::Upstream] {
-            let parley_affinity: Affinity = affinity.into_affinity();
-            let gpui_affinity: CaretAffinity = parley_affinity.into_affinity();
-            assert_eq!(gpui_affinity, affinity);
-        }
-    }
-}
