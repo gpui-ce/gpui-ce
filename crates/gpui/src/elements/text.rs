@@ -1,13 +1,12 @@
 use crate::{
     ActiveTooltip, AnyView, App, AppContext, AvailableSpace, Bounds, DispatchPhase, Element,
-    ElementId, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId,
-    IntoElement, LayoutId, LineLayout, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParagraphDirection, Pixels, Point, ShapedText, ShapedTextLayout, SharedString, Size, TextAlign,
-    TextLayoutOptions, TextOverflow, TextRangeExt, TextRun, TextStyle, TextTransform, TooltipId,
-    UnicodeBidi, WhiteSpace, Window, px, register_tooltip_mouse_handlers, set_tooltip_on_window,
-    size,
+    ElementId, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, InlineLayout,
+    InlineLayoutRequest, InspectorElementId, IntoElement, LayoutId, LineLayout, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParagraphDirection, Pixels, Point, ShapedText, ShapedTextLayout,
+    SharedString, Size, TextAlign, TextLayoutOptions, TextOverflow, TextRangeExt, TextRun,
+    TextStyle, TextTransform, TooltipId, UnicodeBidi, WhiteSpace, Window, WindowTextSystem,
+    place_inline_layout, px, register_tooltip_mouse_handlers, set_tooltip_on_window, size,
 };
-use crate::{InlineLayout, InlineLayoutRequest, WindowTextSystem};
 use anyhow::Context as _;
 use gpui_util::ResultExt;
 use smallvec::SmallVec;
@@ -707,10 +706,11 @@ struct TextLayoutState {
 }
 
 struct TextLayoutInner {
-    len: usize,
-    document: Option<ShapedText>,
+    document: ShapedText,
     line_height: Pixels,
     truncate_width: Option<Pixels>,
+    intrinsic_width: Option<InlineIntrinsicWidth>,
+    alignment_offset: Pixels,
     options: TextLayoutOptions,
     white_space: WhiteSpace,
     size: Size<Pixels>,
@@ -1055,66 +1055,74 @@ impl TextLayout {
             white_space: text_style.white_space,
         };
 
+        let base_font = text_style.font();
+
         let layout_id = window.request_measured_layout(Default::default(), {
             let element_state = self.clone();
 
-            move |known_dimensions, available_space, window, cx| {
+            move |known_dimensions, available_space, window, _cx| {
                 let unicode_bidi = window.resolved_unicode_bidi();
-                let (mut options, truncation, _intrinsic_width) = Self::layout_options(
+                let (options, truncation, intrinsic_width) = Self::layout_options(
                     &text_style,
                     known_dimensions,
                     available_space,
                     window.resolved_direction(),
                     unicode_bidi,
                 );
-                if !text_style.white_space.wraps() {
-                    options.wrap_width = None;
-                }
-
                 let truncate_width = truncation.width;
 
-                // Only use cached layout if:
-                // 1. truncate_width is None (if truncate_width is Some, we need to re-layout
-                //    because the previous layout may have been computed without truncation)
-                // 2. the cached layout was not truncated (a truncated layout answers an
-                //    unconstrained probe with the truncated size, which poisons intrinsic
-                //    sizing with whatever width some earlier measure pass happened to use)
-                // 3. the complete layout options match.
+                // Reuse layouts only when both measurements have the same options and neither
+                // requests truncation. A truncated layout can give the wrong intrinsic size.
                 if let Some(text_layout) = element_state.0.layout.borrow().as_ref()
                     && truncate_width.is_none()
                     && text_layout.truncate_width.is_none()
+                    && text_layout.intrinsic_width == intrinsic_width
                     && text_layout.options == options
                     && text_layout.white_space == text_style.white_space
                 {
                     return text_layout.size;
                 }
 
-                let (text, runs) = Self::apply_truncation(
-                    text.clone(),
-                    &text_style,
+                let text_system = window.text_system();
+
+                let request = InlineLayoutRequest {
+                    text: &text,
+                    runs: &runs,
+                    text_styles: &[],
+                    boxes: &[],
                     font_size,
                     line_height,
-                    options.wrap_width,
+                    base_font: &base_font,
+                    white_space: text_style.white_space,
+                    options,
+                    bidi_scopes: &[],
+                };
+
+                let (displayed, layout, size) = measure_inline_text(
+                    request,
+                    intrinsic_width,
                     &truncation,
-                    &runs,
-                    options.direction,
-                    options.unicode_bidi,
-                    window,
-                    cx,
+                    text_system,
+                    |candidate, probe| (candidate.text.clone(), text_system.layout_inline(probe)),
                 );
-                let document = window
-                    .text_system()
-                    .shape_text_with_options(text, font_size, &runs, options)
-                    .log_err();
 
-                let size = document
-                    .as_ref()
-                    .map_or_else(Size::default, |document| document.size(line_height));
+                let document = ShapedText {
+                    text: displayed.unwrap_or_else(|| text.clone()),
+                    layout: Arc::new(ShapedTextLayout {
+                        layout: layout.layout.clone(),
+                        wrap_width: options
+                            .wrap_width
+                            .filter(|_| text_style.white_space.wraps()),
+                    }),
+                };
 
-                let len = document
-                    .as_ref()
-                    .map(|document| document.len())
-                    .unwrap_or_default();
+                let size = if intrinsic_width.is_none()
+                    && document.platform_layout.native_lines().is_none()
+                {
+                    document.size(line_height)
+                } else {
+                    size
+                };
 
                 element_state
                     .0
@@ -1122,9 +1130,10 @@ impl TextLayout {
                     .borrow_mut()
                     .replace(TextLayoutInner {
                         document,
-                        len,
                         line_height,
                         truncate_width,
+                        intrinsic_width,
+                        alignment_offset: layout.alignment_offset,
                         options,
                         white_space: text_style.white_space,
                         size,
@@ -1156,7 +1165,9 @@ impl TextLayout {
             .as_mut()
             .with_context(|| format!("measurement has not been performed on {text}"))
             .unwrap();
-        element_state.bounds = Some(bounds);
+        let origin =
+            place_inline_layout(bounds.origin, element_state.alignment_offset, window).origin;
+        element_state.bounds = Some(Bounds::new(origin, bounds.size));
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
@@ -1174,29 +1185,17 @@ impl TextLayout {
             .with_context(|| format!("prepaint has not been performed on {text}"))
             .unwrap();
 
+        let document = &element_state.document;
         let line_height = element_state.line_height;
-        if let Some(document) = &element_state.document {
-            document
-                .paint_background(
-                    bounds.origin,
-                    line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                )
-                .log_err();
-            document
-                .paint(
-                    bounds.origin,
-                    line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                )
-                .log_err();
-        }
+        let origin = bounds.origin;
+
+        document
+            .paint_background(origin, line_height, TextAlign::Left, None, window, cx)
+            .log_err();
+
+        document
+            .paint(origin, line_height, TextAlign::Left, None, window, cx)
+            .log_err();
     }
 
     fn measured(&self) -> Ref<'_, TextLayoutInner> {
@@ -1225,18 +1224,15 @@ impl TextLayout {
             return Err(0);
         }
 
-        let line_height = element_state.line_height;
-        let Some(document) = &element_state.document else {
-            return Err(0);
-        };
-
-        document.byte_index_for_pixel_point(pixel_point - bounds.origin, line_height)
+        element_state
+            .document
+            .byte_index_for_pixel_point(pixel_point - bounds.origin, element_state.line_height)
     }
 
     /// Returns the top-left corner of the caret for `byte_index`, in window coordinates.
     ///
-    /// Returns `None` if the text has no shaped layout, or if `byte_index` is past the end
-    /// of the text. Use this to place a caret or an overlay at a position in the text.
+    /// Returns `None` if `byte_index` is past the end of the text.
+    /// Use this to place a caret or an overlay at a position in the text.
     ///
     /// # Panics
     ///
@@ -1246,14 +1242,14 @@ impl TextLayout {
         let bounds = element_state
             .bounds
             .expect("prepaint has not been performed");
-        let line_height = element_state.line_height;
+        let position = element_state
+            .document
+            .visual_position_for_byte_index(byte_index, element_state.line_height)?;
 
-        let document = element_state.document.as_ref()?;
-        Some(bounds.origin + document.visual_position_for_byte_index(byte_index, line_height)?)
+        Some(bounds.origin + position)
     }
 
-    /// Returns the shaped layout of the text, or `None` if `index` is past the end or the
-    /// text has not been shaped.
+    /// Returns the shaped layout of the text, or `None` if `index` is past the end.
     ///
     /// The layout covers the whole text, not one visual line or paragraph.
     /// Use [`TextLayout::line_layouts`] to get every layout in source order.
@@ -1262,24 +1258,19 @@ impl TextLayout {
     ///
     /// Panics if the element hasn't been laid out.
     pub fn line_layout_for_index(&self, index: usize) -> Option<Arc<ShapedTextLayout>> {
-        let element_state = self.measured();
-        let document = element_state.document.as_ref()?;
+        let state = self.measured();
+        let document = &state.document;
+
         (index <= document.len()).then(|| document.layout.clone())
     }
 
     /// Returns the shaped layout of the text as a collection with one entry.
     ///
-    /// This returns an empty collection if the text has not been shaped.
-    ///
     /// # Panics
     ///
     /// Panics if the element hasn't been laid out.
     pub fn line_layouts(&self) -> SmallVec<[Arc<ShapedTextLayout>; 1]> {
-        self.measured()
-            .document
-            .iter()
-            .map(|document| document.layout.clone())
-            .collect()
+        SmallVec::from_buf([self.measured().document.layout.clone()])
     }
 
     /// Returns the window bounds of the element, as set during prepaint.
@@ -1302,30 +1293,25 @@ impl TextLayout {
 
     /// Returns the length of the shaped text in UTF-8 bytes.
     ///
-    /// This is the length after any text transform or truncation. It is `0`
-    /// when the text has not been shaped.
+    /// This is the length after any text transform or truncation.
     ///
     /// # Panics
     ///
     /// Panics if the element hasn't been laid out.
     pub fn len(&self) -> usize {
-        self.measured().len
+        self.measured().document.text.len()
     }
 
     /// Returns the text after any [`TextTransform`] and truncation.
     ///
-    /// This is the text after any [`TextTransform`] and truncation. A truncated
-    /// text includes the affix, such as an ellipsis. It returns an empty string if
-    /// the text has not been shaped.
+    /// Byte indices refer to this text before whitespace processing. A truncated
+    /// string includes the affix, such as an ellipsis.
     ///
     /// # Panics
     ///
     /// Panics if the element hasn't been laid out.
     pub fn text(&self) -> String {
-        self.measured()
-            .document
-            .as_ref()
-            .map_or_else(String::new, |document| document.text.to_string())
+        self.measured().document.text.to_string()
     }
 
     /// Returns the shaped text with each visual line followed by a `\n`, except the last.
@@ -1339,16 +1325,25 @@ impl TextLayout {
     /// Panics if the element hasn't been laid out.
     pub fn wrapped_text(&self) -> String {
         let mut accumulator = String::new();
-        let element_state = self.measured();
+        let state = self.measured();
+        let document = &state.document;
 
-        if let Some(document) = &element_state.document {
-            for visual_line in document.layout.visual_lines() {
+        for (line_idx, visual_line) in document.layout.visual_lines().iter().enumerate() {
+            if let Some(text) = document
+                .layout
+                .platform_layout
+                .displayed_line_text(line_idx, &document.text)
+            {
+                accumulator.push_str(&text);
+            } else {
                 accumulator.push_str(&document.text[visual_line.text_range.clone()]);
-                accumulator.push('\n');
             }
+
+            accumulator.push('\n');
         }
-        // Remove trailing newline
+
         accumulator.pop();
+
         accumulator
     }
 }
@@ -1698,7 +1693,13 @@ pub(crate) fn measure_inline_text<Display>(
         request.runs,
         truncation.source,
         |candidate| {
-            let (display, layout) = layout_candidate(candidate, request);
+            let probe = InlineLayoutRequest {
+                text: &candidate.text,
+                runs: &candidate.runs,
+                ..request
+            };
+
+            let (display, layout) = layout_candidate(candidate, probe);
             let fits = text_layout_fits(&layout.layout, width, max_lines);
 
             ((display, layout), fits)
@@ -2312,8 +2313,7 @@ mod tests {
                     .layout
                     .borrow()
                     .as_ref()
-                    .and_then(|state| state.document.as_ref())
-                    .map(|document| document.layout.clone());
+                    .map(|state| state.document.layout.clone());
 
                 let layout_id = layout.layout(text.clone(), None, window, cx);
 
@@ -2331,10 +2331,10 @@ mod tests {
                 {
                     let state = layout.0.layout.borrow();
                     let state = state.as_ref().unwrap();
-                    let document = state.document.as_ref().unwrap();
+                    let document = &state.document;
 
                     assert_eq!(document.text, text);
-                    assert_eq!(state.len, text.len());
+                    assert_eq!(layout.len(), text.len());
                     assert_eq!(state.size, bounds.size);
                     assert_eq!(state.size, document.size(state.line_height));
                     assert_eq!(state.options.wrap_width, Some(px(width)));
