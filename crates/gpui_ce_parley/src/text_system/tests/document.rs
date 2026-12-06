@@ -1,3 +1,4 @@
+use super::inline_layout::inline_request;
 use super::{
     assert_inline_geometry_is_contained, layout_line, layout_with_options, layout_wrapped,
     shaped_text_layout, test_system, text_run,
@@ -5,10 +6,9 @@ use super::{
 use crate::text_system::{ParleyLayoutParams, ParleyTextSystem, paragraphs::paragraph_ranges};
 use gpui::{
     CaretAffinity, CaretPosition, CaretSelection, GlyphId, InlineBoxRequest, InlineLayoutRequest,
-    InlineTextMetrics, InlineTextStyle, LineLayout, Pixels, PlatformTextSystem, TextAlign,
-    TextBoundary as Boundary, TextDirection as Direction, TextLayoutOptions, TextLayoutRequest,
-    TextRun, TextSelectionKind, UnderlineStyle, VerticalAlign, VisualDirection, hsla, point, px,
-    size,
+    InlineTextStyle, LineLayout, Pixels, PlatformTextSystem, TextAlign, TextBoundary as Boundary,
+    TextDirection as Direction, TextLayoutOptions, TextLayoutRequest, TextRun, TextSelectionKind,
+    UnderlineStyle, VerticalAlign, VisualDirection, font, hsla, point, px, size,
 };
 use gpui_fonts::{IBM_PLEX, LILEX, NOTO_ARABIC};
 
@@ -501,23 +501,15 @@ fn paragraph_inline_layout_preserves_styles_empty_rows_and_boundary_boxes() {
 
     for text_align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
         let inline = system.layout_inline(InlineLayoutRequest {
-            text,
-            runs: &runs,
             text_styles: &styles,
             boxes: &boxes,
-            font_size: px(18.),
             line_height: px(28.),
-            text_metrics: InlineTextMetrics {
-                ascent: px(16.),
-                descent: px(4.),
-                x_height: px(9.),
-            },
             options: TextLayoutOptions {
                 wrap_width: Some(px(260.)),
                 text_align,
                 ..Default::default()
             },
-            bidi_scopes: &[],
+            ..inline_request(text, &runs, &font(IBM_PLEX.family))
         });
         let mut ids = inline
             .boxes
@@ -582,8 +574,12 @@ fn paragraph_inline_layout_preserves_styles_empty_rows_and_boundary_boxes() {
             .platform_layout
             .inline_geometry(split..text.len())
             .unwrap();
-        assert!(regions.iter().all(|geometry| geometry.bounds.origin.y
-            >= inline.lines[geometry.visual_line_index].origin.y));
+        assert!(regions.iter().all(|geometry| {
+            let line = inline.lines[geometry.visual_line_index];
+
+            geometry.bounds.bottom() > line.origin.y
+                && geometry.bounds.origin.y < line.origin.y + line.size.height
+        }));
     }
 }
 

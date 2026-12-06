@@ -1,23 +1,19 @@
+use super::inline_layout::inline_request;
 use super::{layout_line, test_system, test_system_with_fonts, text_run};
 use crate::text_system::ParleyTextSystem;
 use anyhow::Result;
 use gpui::{
     FontId, FontSynthesis, FontVariation, GlyphId, GlyphRasterizer, GlyphRenderMode,
-    InlineLayoutRequest, InlineTextMetrics, InlineTextStyle, PlatformTextSystem,
-    PreparedRasterStyle, RasterFace, RasterStyleRequest, RasterizedGlyph, RasterizedGlyphFormat,
-    RenderGlyphParams, Size, TextAlign, TextLayoutOptions, TextRenderingMode, TextRun, font, point,
-    px,
+    InlineLayoutRequest, InlineTextStyle, PlatformTextSystem, PreparedRasterStyle, RasterFace,
+    RasterStyleRequest, RasterizedGlyph, RasterizedGlyphFormat, RenderGlyphParams, Size,
+    TextRenderingMode, TextRun, font, point, px,
 };
-use gpui_fonts::{NOTO_COLOR_EMOJI, SOURCE_SERIF};
+use gpui_fonts::{IBM_PLEX, NOTO_COLOR_EMOJI, SOURCE_SERIF};
 use parking_lot::Mutex;
 use skrifa::instance::NormalizedCoord;
-use std::{
-    borrow::Cow,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::borrow::Cow;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
 fn raster_policy_queries_are_cached_away_from_mutable_rasterization() {
@@ -150,18 +146,10 @@ fn automatic_optical_sizing_tracks_logical_default_and_inline_sizes() {
         line_height: px(52.0),
     }];
     let inline = system.layout_inline(InlineLayoutRequest {
-        text,
-        runs: &runs,
         text_styles: &text_styles,
-        boxes: &[],
         font_size: px(12.0),
         line_height: px(16.0),
-        text_metrics: InlineTextMetrics::default(),
-        options: TextLayoutOptions {
-            text_align: TextAlign::Left,
-            ..Default::default()
-        },
-        bidi_scopes: &[],
+        ..inline_request(text, &runs, &font(IBM_PLEX.family))
     });
     let small = inline
         .layout
