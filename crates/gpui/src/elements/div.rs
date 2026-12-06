@@ -27,9 +27,9 @@ use crate::{
     KeyUpEvent, KeyboardButton, KeyboardClickEvent, LayoutId, ModifiersChangedEvent, MouseButton,
     MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent,
     MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels, Point,
-    PointerChangeCause, Render, ScrollWheelEvent, SharedString, Size, Style, StyleRefinement,
-    StyleTransitionContext, StyleTransitionState, StyleTransitions, Styled, Task, TooltipId,
-    Visibility, Window, WindowControlArea, context::*, point, px, size,
+    PointerChangeCause, Position, Render, ScrollWheelEvent, SharedString, Size, Style,
+    StyleRefinement, StyleTransitionContext, StyleTransitionState, StyleTransitions, Styled, Task,
+    TooltipId, Visibility, Window, WindowControlArea, context::*, point, px, size,
 };
 use collections::HashMap;
 use gpui_util::ResultExt;
@@ -2770,8 +2770,10 @@ impl Element for Div {
                 |style, window, cx| {
                     window.with_text_style(style.text_style().cloned(), |window| {
                         let display = style.display;
-                        let collected_by_ancestor =
-                            window.collecting_inline && display == Display::Inline;
+                        let collected_by_ancestor = window.collecting_inline
+                            && display == Display::Inline
+                            && style.position != Position::Absolute;
+
                         let previous_collecting_inline = std::mem::replace(
                             &mut window.collecting_inline,
                             matches!(display, Display::Block | Display::Inline),
@@ -2878,6 +2880,7 @@ impl Element for Div {
                 self.interactivity.tracked_scroll_handle.as_ref(),
                 &request_layout.child_layout_ids,
                 window,
+                cx,
             )
         } else if request_layout.child_layout_ids.is_empty() {
             bounds.size
