@@ -1,7 +1,5 @@
 use crate::elements::div::ScrollHandle;
-use crate::elements::text::{
-    TruncationCandidate, text_layout_fits, truncate_with_measured_candidates,
-};
+use crate::elements::text::{TruncationCandidate, measure_inline_text};
 use crate::{
     App, AvailableSpace, Bounds, Display, InlineBidiScope, InlineBoxRequest, InlineLayout,
     InlineLayoutRequest, InlineTextMetrics, InlineTextStyle, LayoutId, Pixels, Point, Position,
@@ -18,7 +16,6 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
-use unicode_segmentation::UnicodeSegmentation;
 
 /// Resolved content published by the element's ordinary layout request. Wrappers that return
 /// the same layout ID automatically retain this content and the element's normal lifecycle.
@@ -84,56 +81,27 @@ impl InlineDocument {
         truncation: &TextLayoutTruncation,
         text_system: &WindowTextSystem,
     ) -> (Rc<Self>, Arc<InlineLayout>) {
-        // Removing embedded widgets also requires suppressing their painting and hit regions.
-        let Some(width) = truncation.width.filter(|_width| self.boxes.is_empty()) else {
-            return (self.clone(), text_system.layout_inline(request));
-        };
-
-        let max_lines = request.options.line_clamp;
-        let request = InlineLayoutRequest {
-            options: crate::TextLayoutOptions {
-                line_clamp: None,
-                ..request.options
-            },
-            ..request
-        };
-        let probe = text_system.layout_inline(request);
-        let fits = |layout: &InlineLayout| text_layout_fits(&layout.layout, width, max_lines);
-
-        if fits(&probe) {
-            return (self.clone(), probe);
-        }
-
-        let boundaries = self
-            .text
-            .grapheme_indices(true)
-            .map(|(index, _grapheme)| index)
-            .chain(std::iter::once(self.text.len()));
-
-        let (_candidate, measurement) = truncate_with_measured_candidates(
-            &self.text,
-            boundaries,
-            None,
-            &truncation.affix,
-            &self.runs,
-            truncation.source,
-            |candidate| {
+        let (document, layout) = measure_inline_text(
+            request,
+            truncation,
+            text_system,
+            |candidate, probe| {
                 let document = self.truncated(candidate);
                 let bidi_scopes = document.bidi_scopes();
+
                 let layout = text_system.layout_inline(InlineLayoutRequest {
                     text: &document.text,
                     runs: &document.runs,
                     text_styles: &document.text_styles,
                     bidi_scopes: &bidi_scopes,
-                    ..request
+                    ..probe
                 });
-                let fits = fits(&layout);
 
-                ((Rc::new(document), layout), fits)
+                (Rc::new(document), layout)
             },
         );
 
-        measurement
+        (document.unwrap_or_else(|| self.clone()), layout)
     }
 
     fn truncated(&self, candidate: &TruncationCandidate) -> Self {
