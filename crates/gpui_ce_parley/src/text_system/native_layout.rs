@@ -1,4 +1,3 @@
-use crate::text_system::ParleyBrush;
 use gpui::{
     Bounds, CaretAffinity, CaretMovement, CaretPosition, InlineRangeGeometry, InlineVisualLine,
     Pixels, PlatformTextLayout, Point, Size, TextBoundary as Boundary, TextDirection as Direction,
@@ -16,7 +15,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 #[derive(Clone, Debug)]
 pub(super) struct ParleyLayout {
-    layout: Layout<ParleyBrush>,
+    layout: Layout<usize>,
     inline_lines: Vec<InlineVisualLine>,
     text: Arc<str>,
     min_content_width: OnceLock<Pixels>,
@@ -66,8 +65,8 @@ struct ParleyClusterGeometry {
 }
 
 fn visit_line_clusters(
-    line: Line<'_, ParleyBrush>,
-    mut visit: impl FnMut(Cluster<'_, ParleyBrush>, Range<f32>),
+    line: Line<'_, usize>,
+    mut visit: impl FnMut(Cluster<'_, usize>, Range<f32>),
 ) {
     let mut previous_run_index = None;
 
@@ -95,7 +94,7 @@ fn visit_line_clusters(
 
 impl ParleyLayout {
     pub(super) fn new(
-        layout: Layout<ParleyBrush>,
+        layout: Layout<usize>,
         text: Arc<str>,
         inline_lines: Vec<InlineVisualLine>,
     ) -> Self {
@@ -131,13 +130,13 @@ impl ParleyLayout {
         Cursor::from_byte_index(&self.layout, caret.index, parley_affinity)
     }
 
-    fn cursor_position(layout: &Layout<ParleyBrush>, cursor: Cursor) -> (f64, f64) {
+    fn cursor_position(layout: &Layout<usize>, cursor: Cursor) -> (f64, f64) {
         let geometry = cursor.geometry(layout, 0.0);
         (geometry.y0, geometry.x0)
     }
 
     fn collect_caret_stops(
-        layout: &Layout<ParleyBrush>,
+        layout: &Layout<usize>,
         text_len: usize,
         graphemes: &[std::ops::Range<usize>],
     ) -> ParleyCaretStops {

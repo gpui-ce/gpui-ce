@@ -30,12 +30,7 @@ mod shaping;
 struct ParleyState {
     font_context: FontContext,
     box_font_context: Option<FontContext>,
-    layout_context: LayoutContext<ParleyBrush>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-struct ParleyBrush {
-    source_run: usize,
+    layout_context: LayoutContext<usize>,
 }
 
 struct BoundedCache<Key, Value, const CAPACITY: usize> {

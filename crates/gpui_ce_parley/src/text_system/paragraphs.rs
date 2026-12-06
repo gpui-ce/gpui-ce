@@ -1,12 +1,20 @@
-use crate::text_system::{
-    ParleyInlineLayoutParams, ParleyLayoutParams, ParleyLayoutResult, ParleyTextSystem, run_ranges,
-};
+use crate::text_system::ParleyInlineLayoutParams;
+use crate::text_system::ParleyLayoutParams;
+use crate::text_system::ParleyLayoutResult;
+use crate::text_system::ParleyTextSystem;
+use crate::text_system::run_ranges;
 use anyhow::Result;
+use gpui::InlineBidiScope;
+use gpui::InlineBoxRequest;
+use gpui::InlineTextStyle;
+use gpui::LineLayout;
+use gpui::TextLayoutOptions;
+use gpui::TextLayoutRequest;
+use gpui::TextRun;
 use gpui::{
-    Bounds, CaretMovement, CaretPosition, InlineBidiScope, InlineBoxRequest, InlineRangeGeometry,
-    InlineTextStyle, LineLayout, Pixels, PlatformTextLayout, Point, Size, TextBoundary as Boundary,
-    TextDirection as Direction, TextLayoutOptions, TextLayoutRequest, TextMovement, TextRun,
-    TextSelectionKind, VisualDirection, is_paragraph_separator, point, px,
+    Bounds, CaretMovement, CaretPosition, InlineRangeGeometry, Pixels, PlatformTextLayout, Point,
+    Size, TextBoundary as Boundary, TextDirection as Direction, TextMovement, TextSelectionKind,
+    VisualDirection, is_paragraph_separator, point, px,
 };
 use std::{ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation as _;
