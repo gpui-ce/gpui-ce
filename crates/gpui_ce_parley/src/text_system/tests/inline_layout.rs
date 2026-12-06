@@ -5,9 +5,11 @@ use crate::text_system::native_layout::ParleyLayout;
 use crate::text_system::shaping::inline_visual_line;
 use crate::text_system::{ParleyState, ParleyTextSystem, run_ranges};
 use gpui::{
-    Font, FontFeatures as GpuiFontFeatures, InlineBoxRequest, InlineBoxStyle, InlineLayoutRequest,
-    InlineTextStyle, LineLayout, Pixels, PlatformTextSystem, Size, TestTextSystem, TextAlign,
-    TextLayoutOptions, TextRun, VerticalAlign, font, hsla, px, size,
+    CaretPosition, Font, FontFeatures as GpuiFontFeatures, InlineBoxRequest, InlineBoxStyle,
+    InlineLayout, InlineLayoutRequest, InlineTextStyle, LineLayout, ParagraphDirection, Pixels,
+    PlatformTextSystem, Size, TestTextSystem, TextAlign, TextBoundary as Boundary,
+    TextDirection as Direction, TextLayoutOptions, TextRun, TextSelectionKind, UnicodeBidi,
+    VerticalAlign, font, hsla, is_paragraph_separator, point, px, size,
 };
 use gpui_fonts::{IBM_PLEX, LILEX, SOURCE_SERIF};
 use parley::LineHeight;
@@ -119,7 +121,7 @@ fn line_lookup_preserves_native_boundaries_and_empty_rows() {
             .map(|line| inline_visual_line(line.metrics(), None))
             .collect();
 
-        let native = ParleyLayout::new(layout, emitted.into(), lines);
+        let native = ParleyLayout::new(layout, emitted.into(), lines, true);
 
         let last_idx = native.layout.len() - 1;
         assert!(native.layout.len() > 8);
@@ -354,6 +356,190 @@ fn inline_content_extents_follow_fonts_independently_of_line_height() {
             assert!(layout.layout.ascent + layout.layout.descent > layout.size.height);
         }
     }
+}
+
+#[test]
+fn empty_inline_paragraphs_use_parent_struts_for_carets() {
+    let system = test_system();
+
+    let cases = [IBM_PLEX.family, SOURCE_SERIF.family, LILEX.family]
+        .into_iter()
+        .flat_map(|family| ["", "\n", "\r\n\n"].map(|text| (family, text)))
+        .flat_map(|case| {
+            [ParagraphDirection::Auto, ParagraphDirection::RightToLeft]
+                .map(move |direction| (case, direction))
+        });
+
+    for ((family, text), direction) in cases {
+        let parent = font(family);
+
+        let inline = system.layout_inline(InlineLayoutRequest {
+            options: TextLayoutOptions {
+                direction,
+                alignment_width: Some(px(180.)),
+                text_align: TextAlign::Center,
+                ..Default::default()
+            },
+            ..inline_request(text, &[], &parent)
+        });
+
+        let platform = &inline.layout.platform_layout;
+        assert_eq!(platform.native_lines().unwrap(), inline.lines);
+        assert!(inline.layout.paint_fragments.is_empty());
+        assert!(inline.boxes.is_empty());
+        assert_eq!(inline.size.height, px(24.) * inline.lines.len());
+
+        for (line_idx, line) in inline.lines.iter().enumerate() {
+            let caret = CaretPosition::attached_to_next_cluster(
+                inline.layout.visual_lines[line_idx].text_range.start,
+            );
+
+            let bounds = platform.caret_bounds(caret, px(1.)).unwrap();
+            assert_eq!(platform.visual_line_index(caret), line_idx);
+            assert!(bounds.bottom() > line.origin.y);
+            assert!(bounds.origin.y < line.origin.y + line.size.height);
+            assert_eq!(bounds.origin.x, line.origin.x);
+            assert_eq!(bounds, platform.caret_bounds(caret, px(80.)).unwrap());
+            assert!(line.baseline > Pixels::ZERO);
+        }
+    }
+}
+
+#[test]
+fn inline_interaction_uses_native_rows_and_wrap_affinities() {
+    let system = test_system();
+
+    let text = "small\nBIG words\nend";
+    let runs = [text_run(text, IBM_PLEX.family)];
+
+    let text_styles = [InlineTextStyle {
+        range: 6..15,
+        font_size: px(30.),
+        line_height: px(46.),
+    }];
+
+    let layout = system.layout_inline(InlineLayoutRequest {
+        text_styles: &text_styles,
+        font_size: px(14.),
+        line_height: px(20.),
+        options: TextLayoutOptions {
+            wrap_width: Some(px(300.)),
+            text_align: TextAlign::Left,
+            ..Default::default()
+        },
+        ..inline_request(text, &runs, &font(IBM_PLEX.family))
+    });
+
+    let platform = &layout.layout.platform_layout;
+    assert_eq!(layout.lines.len(), 3);
+
+    let native = platform.inline_geometry(16..19).unwrap();
+    assert_eq!(native.len(), 1);
+    assert_eq!(native[0].visual_line_index, 2);
+    assert!(native[0].bounds.origin.y >= px(65.99), "{native:?}");
+
+    let selection = platform.selection_bounds(16..19, px(20.));
+
+    assert_eq!(
+        selection[0].origin.y, layout.lines[2].origin.y,
+        "selection follows the native line position"
+    );
+
+    let wrapped_text = "one two three four five six seven eight";
+
+    let assert_rows = |text: &str, inline: &InlineLayout| {
+        let platform = &inline.layout.platform_layout;
+        assert!(inline.lines.len() > 1);
+        assert_eq!(platform.native_lines().unwrap(), inline.lines);
+
+        let assert_caret_row = |caret, line_idx: usize| {
+            let bounds = platform.caret_bounds(caret, px(1.)).unwrap();
+            let line = inline.lines[line_idx];
+
+            assert_eq!(
+                platform.visual_line_index(caret),
+                line_idx,
+                "{text:?}, {caret:?}"
+            );
+
+            assert_eq!(bounds.origin.y, line.origin.y, "{text:?}, {caret:?}");
+            assert_eq!(bounds.size.height, line.size.height, "{text:?}, {caret:?}");
+
+            bounds.origin.x
+        };
+
+        for (line_idx, visual) in inline.layout.visual_lines.iter().enumerate() {
+            let caret = CaretPosition::attached_to_next_cluster(visual.text_range.start);
+            let x = assert_caret_row(caret, line_idx);
+            let line = inline.lines[line_idx];
+            let position = point(x + px(0.1), line.origin.y + line.size.height / 2.);
+            let hit = platform.caret_from_pixel_point(position, px(1.)).unwrap();
+
+            let byte_idx = platform
+                .byte_index_from_pixel_point(position, px(1.))
+                .unwrap();
+
+            assert_eq!(hit.index, caret.index, "{text:?}");
+            assert_eq!(byte_idx, caret.index, "{text:?}");
+
+            if line_idx == 0 || text[..caret.index].ends_with(is_paragraph_separator) {
+                continue;
+            }
+
+            let upstream = CaretPosition::attached_to_previous_cluster(caret.index);
+            assert_caret_row(upstream, line_idx - 1);
+        }
+    };
+
+    assert_rows(text, &layout);
+
+    for family in [IBM_PLEX.family, SOURCE_SERIF.family, LILEX.family] {
+        let runs = [text_run(wrapped_text, family)];
+
+        let wrapped = system.layout_inline(InlineLayoutRequest {
+            line_height: px(32.),
+            options: TextLayoutOptions {
+                wrap_width: Some(px(75.)),
+                unicode_bidi: UnicodeBidi::Isolate,
+                ..Default::default()
+            },
+            ..inline_request(wrapped_text, &runs, &font(family))
+        });
+
+        assert_rows(wrapped_text, &wrapped);
+    }
+
+    let moved = platform.caret_movement(
+        CaretPosition::attached_to_next_cluster(6),
+        Direction::Down.with_boundary(Boundary::VisualLine),
+        None,
+    );
+
+    assert_eq!(platform.visual_line_index(moved.result), 2);
+    assert_eq!(moved.result.index, 16);
+
+    let third = layout.lines[2];
+
+    assert_eq!(
+        platform.selection_from_pixel_point(
+            point(
+                third.origin.x + px(1.),
+                third.origin.y + third.size.height / 2.
+            ),
+            px(1.),
+            TextSelectionKind::Word,
+        ),
+        16..19,
+    );
+
+    assert!(
+        platform.inline_geometry(5..6).unwrap().is_empty(),
+        "newlines add no span hit region"
+    );
+
+    assert!(platform.inline_geometry(6..6).is_none());
+    let batched = platform.inline_geometry_for_ranges(&[6..6, 5..6, 16..19]);
+    assert_eq!(batched, vec![vec![], vec![], native]);
 }
 
 #[test]

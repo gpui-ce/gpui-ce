@@ -1,7 +1,7 @@
 use crate::{
     Bounds, Font, FontId, GlyphId, InlineBidiScope, InlineBoxRequest, InlineLayoutRequest,
     InlineTextStyle, InlineVisualLine, Pixels, PlatformTextSystem, Point, SharedString, Size,
-    StrikethroughStyle, TextLayoutOptions, TextLayoutRequest, TextRun, UnderlineStyle,
+    StrikethroughStyle, TextLayoutOptions, TextLayoutRequest, TextRun, UnderlineStyle, px,
 };
 use collections::FxHashMap;
 use palette::Hsla;
@@ -92,9 +92,8 @@ pub struct InlineLayout {
 /// runs, and line breaks. Application code does not implement or call this trait
 /// directly. Use the methods on [`ShapedTextLayout`] instead.
 ///
-/// Byte positions are UTF-8 boundaries. Geometry is in GPUI layout coordinates,
-/// using the caller-provided line height. Implementations must preserve visual
-/// order and caret affinity.
+/// Byte positions are UTF-8 boundaries. Inline layouts use native geometry. Raw text
+/// can use caller-sized rows. Implementations preserve visual order and caret affinity.
 ///
 /// A cluster is one backend-defined caret step. It may contain several Unicode
 /// scalar values, such as a combining sequence or an emoji ZWJ sequence. Logical
@@ -113,6 +112,17 @@ pub trait PlatformTextLayout: Send + Sync + std::fmt::Debug {
     /// Backends without intrinsic sizing can use the width of the unwrapped layout.
     fn min_content_width(&self) -> Pixels {
         self.size().width
+    }
+
+    /// Native line geometry for inline layout. Raw text documents may use caller-sized rows.
+    fn native_lines(&self) -> Option<&[InlineVisualLine]> {
+        None
+    }
+
+    /// The visual line owning this caret, including its affinity at a soft wrap.
+    fn visual_line_index(&self, caret: CaretPosition) -> usize {
+        self.caret_bounds(caret, px(1.))
+            .map_or(0, |bounds| bounds.origin.y.0.max(0.) as usize)
     }
 
     /// Returns the UTF-8 byte index of the cluster under a point in GPUI layout coordinates.
