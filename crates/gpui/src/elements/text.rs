@@ -6,6 +6,7 @@ use crate::{
     TextOverflow, TextRangeExt, TextRun, TextStyle, TextTransform, TooltipId, UnicodeBidi,
     WhiteSpace, Window, px, register_tooltip_mouse_handlers, set_tooltip_on_window,
 };
+use crate::{InlineLayout, InlineLayoutRequest, WindowTextSystem};
 use anyhow::Context as _;
 use gpui_util::ResultExt;
 use smallvec::SmallVec;
@@ -1483,11 +1484,7 @@ fn truncate_to_shaped_layout<'a>(
     (candidate.text, Cow::Owned(candidate.runs))
 }
 
-pub(crate) fn text_layout_fits(
-    layout: &LineLayout,
-    width: Pixels,
-    max_lines: Option<usize>,
-) -> bool {
+fn text_layout_fits(layout: &LineLayout, width: Pixels, max_lines: Option<usize>) -> bool {
     max_lines.is_none_or(|count| layout.platform_layout.line_count() <= count.max(1))
         && layout.platform_layout.size().width <= width + px(0.01)
 }
@@ -1617,9 +1614,57 @@ impl<Boundaries: DoubleEndedIterator<Item = usize> + Clone> BoundaryWindow<Bound
     }
 }
 
+pub(crate) fn measure_inline_text<Display>(
+    mut request: InlineLayoutRequest<'_>,
+    truncation: &TextLayoutTruncation,
+    text_system: &WindowTextSystem,
+    mut layout_candidate: impl FnMut(
+        &TruncationCandidate,
+        InlineLayoutRequest<'_>,
+    ) -> (Display, Arc<InlineLayout>),
+) -> (Option<Display>, Arc<InlineLayout>) {
+    // Inline boxes stay in the layout because truncation also affects painting and hit testing.
+    let width = truncation.width.filter(|_width| request.boxes.is_empty());
+    let max_lines = request.options.line_clamp;
+
+    if width.is_some() {
+        request.options.line_clamp = None;
+    }
+
+    let layout = text_system.layout_inline(request);
+
+    let Some(width) = width.filter(|width| !text_layout_fits(&layout.layout, *width, max_lines))
+    else {
+        return (None, layout);
+    };
+
+    let boundaries = request
+        .text
+        .grapheme_indices(true)
+        .map(|(idx, _grapheme)| idx)
+        .chain([request.text.len()]);
+
+    let (_candidate, (display, layout)) = truncate_with_measured_candidates(
+        request.text,
+        boundaries,
+        None,
+        &truncation.affix,
+        request.runs,
+        truncation.source,
+        |candidate| {
+            let (display, layout) = layout_candidate(candidate, request);
+            let fits = text_layout_fits(&layout.layout, width, max_lines);
+
+            ((display, layout), fits)
+        },
+    );
+
+    (Some(display), layout)
+}
+
 /// Binary-searches the retained grapheme count and returns the best fitting candidate
 /// measured, with its layout. If the search finds no fit, it returns the marker-only candidate.
-pub(crate) fn truncate_with_measured_candidates<Layout>(
+fn truncate_with_measured_candidates<Layout>(
     text: &str,
     boundaries: impl DoubleEndedIterator<Item = usize> + Clone,
     initial_keep: Option<usize>,
