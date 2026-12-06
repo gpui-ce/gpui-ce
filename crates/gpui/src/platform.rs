@@ -1820,6 +1820,8 @@ mod tests {
 
             InlineLayout {
                 size: size(layout.width, line_height),
+                min_content_width: layout.width,
+                max_content_width: layout.width,
                 layout: Arc::new(layout),
                 lines: [InlineVisualLine {
                     origin: point(line_offset, Pixels::ZERO),

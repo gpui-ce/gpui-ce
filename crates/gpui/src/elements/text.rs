@@ -1,12 +1,12 @@
 use crate::{
-    ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
-    HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, LineLayout,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParagraphDirection, Pixels, Point, ShapedText,
-    ShapedTextLayout, SharedString, Size, TextAlign, TextLayoutOptions, TextOverflow, TextRangeExt,
-    TextRun, TextStyle, TextTransform, TooltipId, UnicodeBidi, WhiteSpace, Window,
-    context::AppContextEntity, px, register_tooltip_mouse_handlers, set_tooltip_on_window,
+    ActiveTooltip, AnyView, App, AvailableSpace, Bounds, DispatchPhase, Element, ElementId,
+    GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, InlineLayout, InlineLayoutRequest,
+    InspectorElementId, IntoElement, LayoutId, LineLayout, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParagraphDirection, Pixels, Point, ShapedText, ShapedTextLayout, SharedString,
+    Size, TextAlign, TextLayoutOptions, TextOverflow, TextRangeExt, TextRun, TextStyle,
+    TextTransform, TooltipId, UnicodeBidi, WhiteSpace, Window, WindowTextSystem, context::*, px,
+    register_tooltip_mouse_handlers, set_tooltip_on_window, size,
 };
-use crate::{InlineLayout, InlineLayoutRequest, WindowTextSystem};
 use anyhow::Context as _;
 use gpui_util::ResultExt;
 use smallvec::SmallVec;
@@ -716,6 +716,12 @@ struct TextLayoutInner {
     bounds: Option<Bounds<Pixels>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InlineIntrinsicWidth {
+    Min,
+    Max,
+}
+
 fn apply_text_transform_preserving_byte_len(
     text: SharedString,
     transform: Option<TextTransform>,
@@ -946,15 +952,26 @@ impl TextLayout {
     pub(crate) fn layout_options(
         text_style: &TextStyle,
         known_dimensions: Size<Option<Pixels>>,
-        available_space: Size<crate::AvailableSpace>,
+        available_space: Size<AvailableSpace>,
         resolved_direction: crate::ResolvedDirection,
         unicode_bidi: UnicodeBidi,
-    ) -> (TextLayoutOptions, TextLayoutTruncation) {
+    ) -> (
+        TextLayoutOptions,
+        TextLayoutTruncation,
+        Option<InlineIntrinsicWidth>,
+    ) {
         let alignment_width = Self::evaluate_alignment_width(known_dimensions, available_space);
         let direction = match unicode_bidi {
             UnicodeBidi::Plaintext => ParagraphDirection::Auto,
             _ => resolved_direction.into(),
         };
+
+        let intrinsic_width = match (alignment_width, available_space.width) {
+            (None, AvailableSpace::MinContent) => Some(InlineIntrinsicWidth::Min),
+            (None, AvailableSpace::MaxContent) => Some(InlineIntrinsicWidth::Max),
+            _ => None,
+        };
+
         let options = TextLayoutOptions {
             wrap_width: alignment_width,
             line_clamp: text_style.line_clamp,
@@ -965,7 +982,7 @@ impl TextLayout {
         };
         let truncation = Self::evaluate_overflow(text_style, known_dimensions, available_space);
 
-        (options, truncation)
+        (options, truncation, intrinsic_width)
     }
 
     /// Shortens `text` so that it fits `truncation.width`, and returns the text to display.
@@ -1042,7 +1059,7 @@ impl TextLayout {
 
             move |known_dimensions, available_space, window, cx| {
                 let unicode_bidi = window.resolved_unicode_bidi();
-                let (mut options, truncation) = Self::layout_options(
+                let (mut options, truncation, _intrinsic_width) = Self::layout_options(
                     &text_style,
                     known_dimensions,
                     available_space,
@@ -1621,13 +1638,35 @@ impl<Boundaries: DoubleEndedIterator<Item = usize> + Clone> BoundaryWindow<Bound
 
 pub(crate) fn measure_inline_text<Display>(
     mut request: InlineLayoutRequest<'_>,
+    intrinsic_width: Option<InlineIntrinsicWidth>,
     truncation: &TextLayoutTruncation,
     text_system: &WindowTextSystem,
     mut layout_candidate: impl FnMut(
         &TruncationCandidate,
         InlineLayoutRequest<'_>,
     ) -> (Display, Arc<InlineLayout>),
-) -> (Option<Display>, Arc<InlineLayout>) {
+) -> (Option<Display>, Arc<InlineLayout>, Size<Pixels>) {
+    if let Some(intrinsic_width) = intrinsic_width {
+        let mut unwrapped_request = request;
+        unwrapped_request.options.line_clamp = None;
+        let unwrapped = text_system.layout_inline(unwrapped_request);
+
+        let (width, layout) = match intrinsic_width {
+            InlineIntrinsicWidth::Min => {
+                let width = unwrapped.min_content_width;
+                request.options.wrap_width = Some(width);
+                request.options.alignment_width = Some(width);
+
+                (width, text_system.layout_inline(request))
+            }
+            InlineIntrinsicWidth::Max => (unwrapped.max_content_width, unwrapped),
+        };
+
+        let size = size(width, layout.size.height);
+
+        return (None, layout, size);
+    }
+
     // Inline boxes stay in the layout because truncation also affects painting and hit testing.
     let width = truncation.width.filter(|_width| request.boxes.is_empty());
     let max_lines = request.options.line_clamp;
@@ -1637,10 +1676,11 @@ pub(crate) fn measure_inline_text<Display>(
     }
 
     let layout = text_system.layout_inline(request);
+    let size = layout.size;
 
     let Some(width) = width.filter(|width| !text_layout_fits(&layout.layout, *width, max_lines))
     else {
-        return (None, layout);
+        return (None, layout, size);
     };
 
     let boundaries = request
@@ -1664,7 +1704,9 @@ pub(crate) fn measure_inline_text<Display>(
         },
     );
 
-    (Some(display), layout)
+    let size = layout.size;
+
+    (Some(display), layout, size)
 }
 
 /// Binary-searches the retained grapheme count and returns the best fitting candidate

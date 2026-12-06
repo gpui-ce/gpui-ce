@@ -1,5 +1,5 @@
 use crate::elements::div::ScrollHandle;
-use crate::elements::text::{TruncationCandidate, measure_inline_text};
+use crate::elements::text::{InlineIntrinsicWidth, TruncationCandidate, measure_inline_text};
 use crate::{
     App, AvailableSpace, Bounds, Display, InlineBidiScope, InlineBoxRequest, InlineBoxStyle,
     InlineLayout, InlineLayoutRequest, InlineTextStyle, LayoutId, Pixels, Point, Position,
@@ -96,10 +96,15 @@ impl InlineDocument {
         self: &Rc<Self>,
         request: InlineLayoutRequest<'_>,
         truncation: &TextLayoutTruncation,
+        intrinsic_width: Option<InlineIntrinsicWidth>,
         text_system: &WindowTextSystem,
-    ) -> (Rc<Self>, Arc<InlineLayout>) {
-        let (document, layout) =
-            measure_inline_text(request, truncation, text_system, |candidate, probe| {
+    ) -> (Rc<Self>, Arc<InlineLayout>, Size<Pixels>) {
+        let (document, layout, size) = measure_inline_text(
+            request,
+            intrinsic_width,
+            truncation,
+            text_system,
+            |candidate, probe| {
                 let document = self.truncated(candidate);
                 let bidi_scopes = document.bidi_scopes();
 
@@ -112,9 +117,10 @@ impl InlineDocument {
                 });
 
                 (Rc::new(document), layout)
-            });
+            },
+        );
 
-        (document.unwrap_or_else(|| self.clone()), layout)
+        (document.unwrap_or_else(|| self.clone()), layout, size)
     }
 
     fn truncated(&self, candidate: &TruncationCandidate) -> Self {
@@ -162,9 +168,11 @@ struct InlineParagraphMeasurement {
     truncate_width: Option<Pixels>,
     options: TextLayoutOptions,
     white_space: WhiteSpace,
+    intrinsic_width: Option<InlineIntrinsicWidth>,
     bidi_scopes: Vec<InlineBidiScope>,
     document: Rc<InlineDocument>,
     layout: Arc<InlineLayout>,
+    size: Size<Pixels>,
 }
 
 struct InlineParagraph {
@@ -382,7 +390,7 @@ impl InlineParagraphCollector<'_> {
                 ..Style::default()
             },
             move |known_dimensions, available_space, window, _cx| {
-                let (options, truncation) = TextLayout::layout_options(
+                let (options, truncation, intrinsic_width) = TextLayout::layout_options(
                     &text_style,
                     known_dimensions,
                     available_space,
@@ -392,7 +400,21 @@ impl InlineParagraphCollector<'_> {
 
                 let bidi_scopes = measured_document.bidi_scopes();
 
-                let mut request = InlineLayoutRequest {
+                // Taffy can measure the same paragraph under different constraints.
+                // Reuse the cached layout only when those inputs produce the same layout
+                // options, intrinsic sizing mode, and bidi scopes.
+                if let Some(measurement) =
+                    measurement_cache.borrow().as_ref() as Option<&InlineParagraphMeasurement>
+                    && measurement.truncate_width == truncation.width
+                    && measurement.options == options
+                    && measurement.white_space == text_style.white_space
+                    && measurement.intrinsic_width == intrinsic_width
+                    && measurement.bidi_scopes == bidi_scopes
+                {
+                    return measurement.size;
+                }
+
+                let request = InlineLayoutRequest {
                     text: &measured_document.text,
                     runs: &measured_document.runs,
                     text_styles: &measured_document.text_styles,
@@ -405,40 +427,12 @@ impl InlineParagraphCollector<'_> {
                     bidi_scopes: &bidi_scopes,
                 };
 
-                // A known width already determines wrapping, and nowrap text keeps its natural
-                // width. When Taffy asks for min-content without a known width, measure the
-                // narrowest width that honors soft breaks, then use it to measure the height.
-                if text_style.white_space.wraps()
-                    && options.wrap_width.is_none()
-                    && available_space.width == AvailableSpace::MinContent
-                {
-                    let text_system = window.text_system();
-                    let unwrapped = text_system.layout_inline(request);
-                    let width = unwrapped.layout.platform_layout.min_content_width();
-
-                    request.options.wrap_width = Some(width);
-                    request.options.alignment_width = Some(width);
-
-                    return size(width, text_system.layout_inline(request).size.height);
-                }
-
-                // Taffy can measure the same paragraph under different constraints. Reuse the
-                // cached layout only when the overflow width, layout options, and resolved bidi
-                // scopes match, since they can change the displayed text or its geometry.
-                if let Some(measurement) =
-                    measurement_cache.borrow().as_ref() as Option<&InlineParagraphMeasurement>
-                    && measurement.truncate_width == truncation.width
-                    && measurement.options == options
-                    && measurement.white_space == text_style.white_space
-                    && measurement.bidi_scopes == bidi_scopes
-                {
-                    return measurement.layout.size;
-                }
-
-                let (document, layout) =
-                    measured_document.measure(request, &truncation, window.text_system());
-
-                let size = layout.size;
+                let (document, layout, size) = measured_document.measure(
+                    request,
+                    &truncation,
+                    intrinsic_width,
+                    window.text_system(),
+                );
 
                 measurement_cache
                     .borrow_mut()
@@ -446,9 +440,11 @@ impl InlineParagraphCollector<'_> {
                         truncate_width: truncation.width,
                         options,
                         white_space: text_style.white_space,
+                        intrinsic_width,
                         bidi_scopes,
                         document,
                         layout,
+                        size,
                     });
 
                 size

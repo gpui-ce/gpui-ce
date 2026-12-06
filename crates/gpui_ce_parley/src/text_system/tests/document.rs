@@ -520,6 +520,8 @@ fn paragraph_inline_layout_preserves_styles_empty_rows_and_boundary_boxes() {
         assert_eq!(ids, vec![0, 1, 2, 3, 4]);
         assert_inline_geometry_is_contained(&inline, px(260.));
         assert_eq!(inline.layout.len, text.len());
+        assert!(inline.min_content_width < inline.max_content_width);
+        assert!((inline.max_content_width - inline.size.width).abs() < px(0.01));
 
         for inline_box in &inline.boxes {
             let expected_line = match inline_box.id {

@@ -19,6 +19,7 @@ use gpui::{
     PlatformTextLayout, Point, Size, TextBoundary as Boundary, TextDirection as Direction,
     TextMovement, TextSelectionKind, VisualDirection, is_paragraph_separator, point, px,
 };
+use parley::layout::ContentWidths;
 use std::{ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -619,6 +620,7 @@ impl ParleyTextSystem {
 
         let mut document_size = Size::<Pixels>::default();
 
+        let mut content_widths = ContentWidths { min: 0., max: 0. };
         let mut width = Pixels::ZERO;
         let mut ascent = Pixels::ZERO;
         let mut descent = Pixels::ZERO;
@@ -776,6 +778,9 @@ impl ParleyTextSystem {
             document_size.width = document_size.width.max(result.size.width);
             document_size.height += result.size.height;
 
+            content_widths.min = content_widths.min.max(result.content_widths.min);
+            content_widths.max = content_widths.max.max(result.content_widths.max);
+
             let last_line = result.inline_lines.last().unwrap();
             let newline_width = (result.layout.ascent + result.layout.descent) * 0.25;
             let newline = if result.layout.visual_lines[0].direction.is_rtl() {
@@ -820,6 +825,7 @@ impl ParleyTextSystem {
             inline_lines,
             inline_boxes: positioned_inline_boxes,
             size: document_size,
+            content_widths,
         })
     }
 }
