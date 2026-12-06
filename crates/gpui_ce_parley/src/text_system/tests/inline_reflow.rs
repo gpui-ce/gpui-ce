@@ -10,10 +10,11 @@ use crate::{
 };
 
 use gpui::{
-    Bounds, CaretPosition, Context, FontWeight as GpuiFontWeight, FontWidth, HeadlessAppContext,
-    HighlightStyle, Hsla, InlineLayout, IntoElement, Pixels, PlatformTextSystem, Point, Render,
-    StyledText, TestTextSystem, TextAlign, TextLayout, TextLayoutOptions, TextLayoutRequest,
-    TruncateFrom, Window, WindowHandle, div, font, prelude::*, px, size,
+    AnyWindowHandle, Bounds, CaretPosition, Context, FontWeight as GpuiFontWeight, FontWidth,
+    HeadlessAppContext, HighlightStyle, Hsla, InlineLayout, IntoElement, LayoutDirection, Pixels,
+    PlatformTextSystem, Point, Render, StyledText, TestTextSystem, TextAlign, TextLayout,
+    TextLayoutOptions, TextLayoutRequest, TruncateFrom, Window, WindowHandle, div, font, point,
+    prelude::*, px, relative, size,
 };
 use gpui_fonts::{IBM_PLEX, IBM_PLEX_SEMIBOLD, LILEX, NOTO_SANS};
 
@@ -1570,4 +1571,173 @@ fn inline_flex_run_wraps_like_a_block_beside_a_gutter() {
             &format!("closing span background at column width {column_width:?}"),
         );
     }
+}
+
+struct InlinePositioningInsets {
+    width: f32,
+    direction: LayoutDirection,
+}
+
+impl Render for InlinePositioningInsets {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().items_start().child(
+            div()
+                .block()
+                .relative()
+                .w(px(self.width))
+                .h(px(120.))
+                .direction(self.direction)
+                .font_family(IBM_PLEX.family)
+                .text_size(px(16.))
+                .line_height(px(24.))
+                .debug_selector(|| "inset-paragraph".into())
+                .child("before ")
+                .child(
+                    div()
+                        .inline()
+                        .relative()
+                        .debug_selector(|| "inset-containing-span".into())
+                        .child("anchor words")
+                        .child(
+                            div()
+                                .inline_flex()
+                                .absolute()
+                                .left(relative(0.25))
+                                .top(relative(0.5))
+                                .w(relative(0.5))
+                                .h(relative(0.75))
+                                .debug_selector(|| "inset-percentage-child".into()),
+                        ),
+                )
+                .child(" after")
+                .child(
+                    div()
+                        .inline_flex()
+                        .absolute()
+                        .left(px(11.))
+                        .top(px(7.))
+                        .w(px(16.))
+                        .h(px(15.))
+                        .debug_selector(|| "inset-start-child".into()),
+                )
+                .child(
+                    div()
+                        .inline_flex()
+                        .absolute()
+                        .right(px(13.))
+                        .bottom(px(9.))
+                        .w(px(18.))
+                        .h(px(17.))
+                        .debug_selector(|| "inset-end-child".into()),
+                ),
+        )
+    }
+}
+
+#[test]
+fn absolute_inline_insets_and_percentages_use_their_containing_blocks() {
+    let mut cx = headless();
+
+    let window = cx
+        .open_window(size(px(380.), px(280.)), |window, cx| {
+            window.set_scale_factor(SCALE_FACTOR);
+
+            cx.new(|_| InlinePositioningInsets {
+                width: 300.,
+                direction: LayoutDirection::LeftToRight,
+            })
+        })
+        .unwrap();
+
+    for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+        for width in [300., 240., 300.] {
+            update_view(&mut cx, window, |view| {
+                view.width = width;
+                view.direction = direction;
+            });
+
+            let paragraph = debug_bounds(&mut cx, window.into(), "inset-paragraph");
+            let start = debug_bounds(&mut cx, window.into(), "inset-start-child");
+            let end = debug_bounds(&mut cx, window.into(), "inset-end-child");
+            let containing = debug_bounds(&mut cx, window.into(), "inset-containing-span");
+            let percentage = debug_bounds(&mut cx, window.into(), "inset-percentage-child");
+
+            assert!((start.origin - paragraph.origin - point(px(11.), px(7.))).magnitude() < 1.);
+            assert!((paragraph.right() - end.right() - px(13.)).abs() < px(1.));
+            assert!((paragraph.bottom() - end.bottom() - px(9.)).abs() < px(1.));
+            assert!(containing.size.width < paragraph.size.width);
+            assert!(
+                (percentage.origin.x - containing.origin.x - containing.size.width * 0.25).abs()
+                    < px(1.)
+            );
+            assert!(
+                (percentage.origin.y - containing.origin.y - containing.size.height * 0.5).abs()
+                    < px(1.)
+            );
+            assert!((percentage.size.width - containing.size.width * 0.5).abs() < px(1.));
+            assert!((percentage.size.height - containing.size.height * 0.75).abs() < px(1.));
+        }
+    }
+}
+
+struct AbsoluteOnlyInline {
+    positioned: bool,
+}
+
+impl Render for AbsoluteOnlyInline {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().items_start().child(
+            div()
+                .block()
+                .relative()
+                .w(px(150.))
+                .text_size(px(16.))
+                .line_height(px(24.))
+                .debug_selector(|| "absolute-only-paragraph".into())
+                .when(self.positioned, |paragraph| {
+                    paragraph.child(
+                        div()
+                            .inline()
+                            .absolute()
+                            .w(px(80.))
+                            .h(px(90.))
+                            .debug_selector(|| "absolute-only-child".into())
+                            .child("positioned text"),
+                    )
+                }),
+        )
+    }
+}
+
+#[test]
+fn an_absolute_inline_child_alone_adds_no_flow_height() {
+    let mut cx = headless();
+
+    let window = cx
+        .open_window(size(px(300.), px(240.)), |window, cx| {
+            window.set_scale_factor(SCALE_FACTOR);
+
+            cx.new(|_| AbsoluteOnlyInline { positioned: false })
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let empty = debug_bounds(&mut cx, window.into(), "absolute-only-paragraph");
+
+    update_view(&mut cx, window, |view| view.positioned = true);
+
+    let paragraph = debug_bounds(&mut cx, window.into(), "absolute-only-paragraph");
+    let child = debug_bounds(&mut cx, window.into(), "absolute-only-child");
+
+    assert_eq!(paragraph, empty);
+    assert_close(child.size.width, px(80.), "absolute-only child width");
+    assert_close(child.size.height, px(90.), "absolute-only child height");
+}
+
+fn debug_bounds(
+    cx: &mut HeadlessAppContext,
+    window: AnyWindowHandle,
+    selector: &str,
+) -> Bounds<Pixels> {
+    cx.debug_bounds(window, selector).unwrap().unwrap()
 }

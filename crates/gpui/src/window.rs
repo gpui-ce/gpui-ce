@@ -5326,6 +5326,26 @@ impl Window {
         self.layout_engine = Some(layout_engine);
     }
 
+    pub(crate) fn layout_inline_absolute_child(
+        &mut self,
+        child: LayoutId,
+        containing: LayoutId,
+        cx: &mut App,
+    ) {
+        let bounds = self.layout_bounds(containing);
+        let rem_size = self.rem_size();
+        let scale = self.scale_factor();
+
+        let node_id = self
+            .layout_engine
+            .as_mut()
+            .unwrap()
+            .request_inline_containing_block(child, containing, bounds, rem_size, scale);
+
+        self.compute_layout(node_id, bounds.size.map(AvailableSpace::Definite), cx);
+        self.place_inline(node_id, bounds, None);
+    }
+
     /// Obtain the bounds computed for the given LayoutId relative to the window. This method will usually be invoked by
     /// GPUI itself automatically in order to pass your element its `Bounds` automatically.
     ///

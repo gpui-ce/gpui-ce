@@ -354,6 +354,40 @@ impl TaffyLayoutEngine {
         self.display_and_position[&node_id]
     }
 
+    pub(crate) fn request_inline_containing_block(
+        &mut self,
+        child: LayoutId,
+        containing: LayoutId,
+        bounds: Bounds<Pixels>,
+        rem_size: Pixels,
+        scale: f32,
+    ) -> LayoutId {
+        if let Some(parent) = self.taffy.parent(child.into()) {
+            self.taffy
+                .remove_child(parent, child.into())
+                .expect(EXPECT_MESSAGE);
+        }
+
+        self.clear_cached_bounds(child);
+
+        let direction = match self.direction_handle(containing).get() {
+            ResolvedDirection::LeftToRight => LayoutDirection::LeftToRight,
+            ResolvedDirection::RightToLeft => LayoutDirection::RightToLeft,
+        };
+
+        self.request_layout(
+            Style {
+                display: Display::Block,
+                size: bounds.size.map(|value| value.into()),
+                direction,
+                ..Default::default()
+            },
+            rem_size,
+            scale,
+            &[child],
+        )
+    }
+
     /// Places a detached inline box, invalidating cached positions of its descendants.
     pub(crate) fn place_inline(&mut self, node_id: LayoutId, bounds: Bounds<Pixels>, scale: f32) {
         self.clear_cached_bounds(node_id);

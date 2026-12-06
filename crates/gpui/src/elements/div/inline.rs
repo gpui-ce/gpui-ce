@@ -189,6 +189,7 @@ impl InlineParagraph {
 #[derive(Default)]
 pub(super) struct InlineDivFrameState {
     paragraphs: Vec<InlineParagraph>,
+    absolute_containing_blocks: Vec<(LayoutId, LayoutId)>,
     /// Text and inline containers whose bounds come from paragraph fragments.
     span_layout_ids: Vec<LayoutId>,
     /// Anonymous paragraphs, anonymous flex items, and separate children.
@@ -257,8 +258,17 @@ impl InlineParagraphCollector<'_> {
 
         if display == Display::None {
             return;
-        } else if position == Position::Absolute {
-            self.frame_state.flow_child_layout_ids.push(layout_id);
+        }
+
+        if position == Position::Absolute {
+            if let Some(containing) = self.open_span_layout_ids.last() {
+                self.frame_state
+                    .absolute_containing_blocks
+                    .push((layout_id, *containing));
+            } else {
+                self.frame_state.flow_child_layout_ids.push(layout_id);
+            }
+
             return;
         }
 
@@ -518,6 +528,7 @@ impl InlineDivFrameState {
         scroll_handle: Option<&ScrollHandle>,
         children: &[LayoutId],
         window: &mut Window,
+        cx: &mut App,
     ) -> Size<Pixels> {
         let mut fragments: FxHashMap<LayoutId, Vec<Bounds<Pixels>>> = self
             .span_layout_ids
@@ -602,6 +613,10 @@ impl InlineDivFrameState {
                 .unwrap_or_else(|| Bounds::new(bounds.origin, Size::default()));
 
             window.place_inline(node_id, union, Some(regions));
+        }
+
+        for (child, containing) in &self.absolute_containing_blocks {
+            window.layout_inline_absolute_child(*child, *containing, cx);
         }
 
         if let Some(scroll_handle) = scroll_handle {
