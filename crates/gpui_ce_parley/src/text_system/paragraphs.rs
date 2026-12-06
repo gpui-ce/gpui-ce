@@ -529,6 +529,7 @@ impl ParleyTextSystem {
         let mut positioned_inline_boxes = Vec::new();
 
         let mut document_size = Size::<Pixels>::default();
+
         let mut width = Pixels::ZERO;
         let mut ascent = Pixels::ZERO;
         let mut descent = Pixels::ZERO;

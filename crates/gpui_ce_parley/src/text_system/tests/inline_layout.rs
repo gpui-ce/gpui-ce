@@ -1,13 +1,20 @@
 use super::{
     assert_inline_geometry_is_contained, layout_line, positioned_box_bounds, test_system, text_run,
 };
-use crate::text_system::ParleyTextSystem;
+use crate::text_system::native_layout::ParleyLayout;
+use crate::text_system::shaping::inline_visual_line;
+use crate::text_system::{ParleyState, ParleyTextSystem, run_ranges};
 use gpui::{
-    InlineBoxRequest, InlineLayoutRequest, InlineTextMetrics, InlineTextStyle, Pixels,
-    PlatformTextSystem, TestTextSystem, TextAlign, TextLayoutOptions, TextRun, VerticalAlign, font,
-    hsla, px, size,
+    Font, FontFeatures as GpuiFontFeatures, InlineBoxRequest, InlineLayoutRequest, InlineTextStyle,
+    LineLayout, Pixels, PlatformTextSystem, TestTextSystem, TextAlign, TextLayoutOptions, TextRun,
+    VerticalAlign, font, hsla, px, size,
 };
 use gpui_fonts::{IBM_PLEX, LILEX, SOURCE_SERIF};
+use parley::LineHeight;
+use skrifa::instance::{LocationRef, Size as FontSize};
+use skrifa::{FontRef, MetadataProvider};
+use std::borrow::Cow;
+use std::sync::Arc;
 
 #[test]
 fn decoration_offsets_are_y_down_from_the_baseline() {
@@ -40,109 +47,301 @@ fn decoration_offsets_are_y_down_from_the_baseline() {
     }
 }
 
-#[test]
-fn inline_ranges_forward_font_metrics_and_keep_native_geometry() {
-    let system = test_system();
-
-    let text = "small\nBIG words\nend";
-    let runs = [TextRun {
-        len: text.len(),
-        font: font("IBM Plex Sans"),
-        ..Default::default()
-    }];
-
-    let text_styles = [InlineTextStyle {
-        range: 6..15,
-        font_size: px(30.),
-        line_height: px(46.),
-    }];
-
-    let layout = system.layout_inline(InlineLayoutRequest {
+pub(super) fn inline_request<'a>(
+    text: &'a str,
+    runs: &'a [TextRun],
+    base_font: &'a Font,
+) -> InlineLayoutRequest<'a> {
+    InlineLayoutRequest {
         text,
-        runs: &runs,
-        text_styles: &text_styles,
+        runs,
+        base_font,
+        wrap: true,
+        font_size: px(18.),
+        line_height: px(24.),
+        text_styles: &[],
         boxes: &[],
-        font_size: px(14.),
-        line_height: px(20.),
-        text_metrics: InlineTextMetrics {
-            ascent: px(11.),
-            descent: px(3.),
-            x_height: px(7.),
-        },
-
+        bidi_scopes: &[],
         options: TextLayoutOptions {
-            wrap_width: Some(px(300.)),
             text_align: TextAlign::Left,
             ..Default::default()
         },
-        bidi_scopes: &[],
-    });
+    }
+}
 
-    assert_eq!(layout.lines.len(), 3);
-    assert!(
-        layout.lines[1].size.height >= px(45.99),
-        "{:?}",
-        layout.lines
-    );
-    assert!(
-        layout
-            .layout
-            .paint_fragments
-            .iter()
-            .any(|fragment| fragment.font_size == px(30.))
-    );
-    assert!(
-        layout
-            .layout
-            .paint_fragments
-            .iter()
-            .any(|fragment| fragment.font_size == px(14.))
-    );
+#[test]
+fn line_lookup_preserves_native_boundaries_and_empty_rows() {
+    let system = test_system();
+    let font = font(IBM_PLEX.family);
+    let text = "one two three four five six seven eight ".repeat(8);
 
-    let native = layout
-        .layout
-        .platform_layout
-        .inline_geometry(16..19)
-        .unwrap();
-    assert_eq!(native.len(), 1);
-    assert_eq!(native[0].visual_line_index, 2);
-    assert!(native[0].bounds.origin.y >= px(65.99), "{native:?}");
+    let mut state = system.parley.lock();
 
-    let selection = layout
-        .layout
-        .platform_layout
-        .selection_bounds(16..19, px(20.));
-    assert_eq!(
-        selection[0].origin.y,
-        px(40.),
-        "ordinary selection retains its existing row policy"
-    );
+    let ParleyState {
+        font_context,
+        layout_context,
+        ..
+    } = &mut *state;
+
+    let mut root = system.font_style(&font).unwrap();
+    root.font_size = 16.;
+
+    for (line_height, first_span_height) in [(0., 0.), (12., 32.)] {
+        root.line_height = LineHeight::Absolute(line_height);
+
+        let mut builder = layout_context.tree_builder(font_context, 1., false, &root);
+        let first_span = LineHeight::Absolute(first_span_height).into();
+        builder.push_style_modification_span(&[first_span]);
+        builder.push_text(&text[..24]);
+        builder.pop_style_span();
+        builder.push_text(&text[24..]);
+
+        let (mut layout, emitted) = builder.build();
+        layout.break_all_lines(Some(60.));
+
+        let lines = layout
+            .lines()
+            .map(|line| inline_visual_line(line.metrics(), None))
+            .collect();
+
+        let native = ParleyLayout::new(layout, emitted.into(), lines);
+
+        let last_idx = native.layout.len() - 1;
+        assert!(native.layout.len() > 8);
+
+        let samples = native.layout.lines().flat_map(|line| {
+            let metrics = line.metrics();
+
+            [
+                metrics.block_min_coord,
+                (metrics.block_min_coord + metrics.block_max_coord) / 2.,
+                metrics.block_max_coord,
+            ]
+        });
+
+        for block in samples.chain([-1., native.layout.height(), f32::INFINITY, f32::NAN]) {
+            let expected = native.layout.lines().position(|line| {
+                let metrics = line.metrics();
+
+                block >= metrics.block_min_coord && block < metrics.block_max_coord
+            });
+            let expected = if block < 0. {
+                0
+            } else {
+                expected.unwrap_or(last_idx)
+            };
+            assert_eq!(native.line_index_at_block(block), expected);
+        }
+    }
+}
+
+#[test]
+fn inline_alignment_uses_parent_font_and_keeps_it_in_both_caches() {
+    let system = test_system();
+
+    // OS/2 versions before 2 have no sxHeight. Keep the fixture's other metrics.
+    let mut bytes = IBM_PLEX.data.to_vec();
+
+    let offset = FontRef::new(&bytes)
+        .unwrap()
+        .table_directory()
+        .table_records()
+        .iter()
+        .find(|record| record.tag() == *b"OS/2")
+        .unwrap()
+        .offset() as usize;
+
+    bytes[offset..offset + 2].copy_from_slice(&1u16.to_be_bytes());
 
     assert!(
-        layout
-            .layout
-            .platform_layout
-            .inline_geometry(5..6)
+        FontRef::new(&bytes)
             .unwrap()
-            .is_empty(),
-        "newlines add no span hit region"
-    );
-    assert!(
-        layout
-            .layout
-            .platform_layout
-            .inline_geometry(6..6)
+            .metrics(FontSize::unscaled(), LocationRef::default())
+            .x_height
             .is_none()
     );
 
-    let batched = layout
-        .layout
-        .platform_layout
-        .inline_geometry_for_ranges(&[6..6, 5..6, 16..19]);
-    assert_eq!(batched.len(), 3);
-    assert!(batched[0].is_empty());
-    assert!(batched[1].is_empty());
-    assert_eq!(batched[2], native);
+    let missing = ParleyTextSystem::new(TestTextSystem).with_fallback_families([IBM_PLEX.family]);
+
+    missing
+        .add_fonts(vec![Cow::Owned(bytes), Cow::Borrowed(SOURCE_SERIF.data)])
+        .unwrap();
+
+    let mut parent_font = font(SOURCE_SERIF.family);
+    parent_font.features = GpuiFontFeatures(Arc::new(vec![("liga".into(), 0)]));
+
+    let fonts = [
+        parent_font,
+        font(IBM_PLEX.family),
+        font(SOURCE_SERIF.family),
+    ];
+    let boxes = [InlineBoxRequest {
+        id: 1,
+        index: 0,
+        size: size(px(8.), px(8.)),
+        vertical_align: VerticalAlign::Middle,
+    }];
+
+    let glyph_ids = |layout: &LineLayout| {
+        layout
+            .paint_fragments
+            .iter()
+            .flat_map(|fragment| fragment.glyphs.iter().map(|glyph| glyph.id))
+            .collect::<Vec<_>>()
+    };
+
+    for (system, text, include_run) in [
+        (system.as_ref(), "office", true),
+        (system.as_ref(), "", false),
+        (system.as_ref(), "", true),
+        (&missing, "", false),
+    ] {
+        let runs = [text_run(text, SOURCE_SERIF.family)];
+        let expected_glyphs = glyph_ids(&layout_line(system, text, px(18.), &runs));
+
+        if text == "office" {
+            assert!(
+                expected_glyphs.len() < text.len(),
+                "The fixture must form a ligature"
+            );
+        }
+
+        let request = InlineLayoutRequest {
+            boxes: &boxes,
+            line_height: px(32.),
+            ..inline_request(text, if include_run { &runs } else { &[] }, &fonts[0])
+        };
+
+        let clear_caches = || {
+            system.paragraph_cache.lock().clear();
+            system.paragraph_result_cache.lock().clear();
+        };
+
+        let layout_with_font = |base_font| {
+            system.layout_inline(InlineLayoutRequest {
+                base_font,
+                ..request
+            })
+        };
+
+        let uncached = fonts.each_ref().map(|base_font| {
+            clear_caches();
+
+            layout_with_font(base_font)
+        });
+
+        clear_caches();
+
+        for (base_font, expected) in fonts.iter().zip(&uncached).cycle().take(2 * fonts.len()) {
+            let metrics = system.font_metrics(system.font_id(base_font).unwrap());
+            let x_height = metrics.x_height(request.font_size);
+            assert!(x_height > Pixels::ZERO && x_height <= metrics.ascent(request.font_size));
+
+            let layout = layout_with_font(base_font);
+            assert_eq!(layout.boxes, expected.boxes, "{text:?}, {base_font:?}");
+            assert_eq!(layout.lines, expected.lines, "{text:?}, {base_font:?}");
+            assert_eq!(layout.size, layout.layout.platform_layout.size());
+
+            assert_eq!(
+                glyph_ids(&layout.layout),
+                expected_glyphs,
+                "{text:?}, {base_font:?}: child runs must retain their own font features",
+            );
+        }
+    }
+}
+
+#[track_caller]
+fn assert_metric_close(actual: Pixels, expected: Pixels) {
+    assert!(
+        (actual - expected).abs() < px(0.001),
+        "{actual:?} != {expected:?}"
+    );
+}
+
+#[test]
+fn inline_content_extents_follow_fonts_independently_of_line_height() {
+    let system = test_system();
+    let parent = font(IBM_PLEX.family);
+
+    let large_style = InlineTextStyle {
+        range: 14..15,
+        font_size: px(30.),
+        line_height: px(40.),
+    };
+
+    for (pieces, line_height, style) in [
+        (
+            &["office ", "cafe\u{301} ", "x"][..],
+            px(24.),
+            Some(large_style),
+        ),
+        (&["x"][..], px(12.), None),
+    ] {
+        let text = pieces.concat();
+
+        let runs = pieces
+            .iter()
+            .map(|piece| text_run(piece, IBM_PLEX.family))
+            .collect::<Vec<_>>();
+
+        let request = InlineLayoutRequest {
+            line_height,
+            text_styles: style.as_slice(),
+            ..inline_request(&text, &runs, &parent)
+        };
+
+        let layout = system.layout_inline(request);
+        let ranges = run_ranges(&runs);
+        let platform = &layout.layout.platform_layout;
+
+        assert_eq!(layout.lines.len(), 1, "{text:?}");
+        let line = layout.lines[0];
+
+        for fragment in &layout.layout.paint_fragments {
+            let metrics = system.font_metrics(fragment.font_id);
+            let content = fragment.background_range.as_ref().unwrap();
+            let range = &ranges[fragment.source_run];
+            let expected_size =
+                [request.font_size, request.font_size, px(30.)][fragment.source_run];
+
+            assert_eq!(fragment.font_size, expected_size, "{text:?}");
+
+            assert_metric_close(
+                content.start,
+                fragment.baseline_offset - metrics.ascent(fragment.font_size),
+            );
+
+            assert_metric_close(
+                content.end,
+                fragment.baseline_offset + metrics.descent(fragment.font_size),
+            );
+
+            assert_eq!(fragment.glyphs[0].position.y, fragment.baseline_offset);
+
+            let bounds = platform.inline_geometry(range.clone()).unwrap()[0].bounds;
+
+            assert_metric_close(
+                bounds.origin.y,
+                line.origin.y + line.baseline + content.start,
+            );
+
+            assert_metric_close(bounds.size.height, content.end - content.start);
+        }
+
+        let expected_height = style
+            .as_ref()
+            .map_or(line_height, |style| style.line_height);
+        assert_eq!(layout.lines[0].size.height, expected_height);
+        assert_eq!(layout.size.height, expected_height);
+
+        if style.is_none() {
+            let metrics = system.font_metrics(system.font_id(&parent).unwrap());
+            assert_metric_close(layout.layout.ascent, metrics.ascent(request.font_size));
+            assert_metric_close(layout.layout.descent, metrics.descent(request.font_size));
+            assert!(layout.layout.ascent + layout.layout.descent > layout.size.height);
+        }
+    }
 }
 
 #[test]
@@ -156,66 +355,47 @@ fn inline_layout_flows_boxes_with_styled_wrapped_text() {
 
     let runs = [
         TextRun {
-            len: split,
             color: first_color,
-            font: font("IBM Plex Sans"),
-            ..Default::default()
+            ..text_run(&text[..split], IBM_PLEX.family)
         },
         TextRun {
-            len: text.len() - split,
             color: second_color,
-            font: font("Source Serif 4"),
-            ..Default::default()
+            ..text_run(&text[split..], SOURCE_SERIF.family)
         },
     ];
 
     let boxes = [
-        InlineBoxRequest {
-            id: 7,
-            index: "alpha ".len(),
-            size: size(px(28.0), px(32.0)),
-            vertical_align: VerticalAlign::Baseline,
+        (7, "alpha ".len(), 28., 32., VerticalAlign::Baseline),
+        (9, split, 18., 14., VerticalAlign::Middle),
+        (11, "alpha beta gamma ".len(), 20., 18., VerticalAlign::Top),
+        (
+            13,
+            "alpha beta gamma ".len(),
+            16.,
+            28.,
+            VerticalAlign::Bottom,
+        ),
+    ]
+    .map(
+        |(id, index, width, height, vertical_align)| InlineBoxRequest {
+            id,
+            index,
+            size: size(px(width), px(height)),
+            vertical_align,
         },
-        InlineBoxRequest {
-            id: 9,
-            index: split,
-            size: size(px(18.0), px(14.0)),
-            vertical_align: VerticalAlign::Middle,
-        },
-        InlineBoxRequest {
-            id: 11,
-            index: "alpha beta gamma ".len(),
-            size: size(px(20.0), px(18.0)),
-            vertical_align: VerticalAlign::Top,
-        },
-        InlineBoxRequest {
-            id: 13,
-            index: "alpha beta gamma ".len(),
-            size: size(px(16.0), px(28.0)),
-            vertical_align: VerticalAlign::Bottom,
-        },
-    ];
+    );
 
-    let text_metrics = InlineTextMetrics {
-        ascent: px(14.0),
-        descent: px(4.0),
-        x_height: px(8.0),
-    };
+    let base_font = font(IBM_PLEX.family);
+    let metrics = system.font_metrics(system.font_id(&base_font).unwrap());
 
     let request = InlineLayoutRequest {
-        text_styles: &[],
-        text,
-        runs: &runs,
         boxes: &boxes,
-        font_size: px(18.0),
-        line_height: px(24.0),
-        text_metrics,
         options: TextLayoutOptions {
             wrap_width: Some(px(160.0)),
             text_align: TextAlign::Center,
             ..Default::default()
         },
-        bidi_scopes: &[],
+        ..inline_request(text, &runs, &base_font)
     };
 
     let layout = system.layout_inline(request);
@@ -269,35 +449,26 @@ fn inline_layout_flows_boxes_with_styled_wrapped_text() {
             .any(|fragment| fragment.style.color == second_color)
     );
 
-    let box_and_line = |box_id| {
-        let inline_box = layout
-            .boxes
-            .iter()
-            .find(|inline_box| inline_box.id == box_id)
-            .unwrap();
-        let line = &layout.lines[inline_box.line_index];
+    for (request, inline_box) in boxes.iter().zip(&layout.boxes) {
         let bounds = positioned_box_bounds(&layout, inline_box);
-        (bounds, line)
-    };
+        let line = layout.lines[inline_box.line_index];
 
-    let (baseline_box, baseline_line) = box_and_line(7);
-    assert!(
-        (baseline_box.bottom() - (baseline_line.origin.y + baseline_line.baseline)).abs()
-            < px(0.01)
-    );
-    let (middle_box, middle_line) = box_and_line(9);
-    assert!(
-        (middle_box.center().y
-            - (middle_line.origin.y + middle_line.baseline - text_metrics.x_height / 2.))
-            .abs()
-            < px(0.01)
-    );
-    let (top_box, top_line) = box_and_line(11);
-    assert!((top_box.origin.y - top_line.origin.y).abs() < px(0.01));
-    let (bottom_box, bottom_line) = box_and_line(13);
-    assert!(
-        (bottom_box.bottom() - (bottom_line.origin.y + bottom_line.size.height)).abs() < px(0.01)
-    );
+        let expected_top = line.origin.y
+            + match request.vertical_align {
+                VerticalAlign::Baseline => line.baseline - bounds.size.height,
+                VerticalAlign::Middle => {
+                    line.baseline - metrics.x_height(px(18.)) / 2. - bounds.size.height / 2.
+                }
+                VerticalAlign::Top => Pixels::ZERO,
+                VerticalAlign::Bottom => line.size.height - bounds.size.height,
+            };
+
+        assert!(
+            (bounds.origin.y - expected_top).abs() < px(0.01),
+            "box {}: {bounds:?}, expected top {expected_top:?}",
+            request.id
+        );
+    }
 
     for lines in layout.lines.windows(2) {
         assert!(lines[0].origin.y + lines[0].size.height <= lines[1].origin.y);
@@ -326,25 +497,10 @@ fn inline_layout_supports_documents_containing_only_boxes() {
     let fontless = ParleyTextSystem::new(TestTextSystem);
     let with_fonts = test_system();
 
-    let request = InlineLayoutRequest {
-        text_styles: &[],
-        text: "",
-        runs: &[],
-        boxes: &boxes,
-        font_size: px(18.0),
-        line_height: px(24.0),
-        text_metrics: InlineTextMetrics {
-            ascent: px(14.0),
-            descent: px(4.0),
-            x_height: px(8.0),
-        },
-        options: TextLayoutOptions {
-            wrap_width: Some(px(24.0)),
-            text_align: TextAlign::Left,
-            ..Default::default()
-        },
-        bidi_scopes: &[],
-    };
+    let base_font = font(IBM_PLEX.family);
+    let mut request = inline_request("", &[], &base_font);
+    request.boxes = &boxes;
+    request.options.wrap_width = Some(px(24.));
 
     for system in [&fontless, with_fonts.as_ref()] {
         let layout = system.layout_inline(request);

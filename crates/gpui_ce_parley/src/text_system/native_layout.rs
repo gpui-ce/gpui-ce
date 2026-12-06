@@ -17,6 +17,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 pub(super) struct ParleyLayout {
     layout: Layout<usize>,
     inline_lines: Vec<InlineVisualLine>,
+    // Cluster and caret caches use backend text indices, including synthetic bidi controls.
     text: Arc<str>,
     min_content_width: OnceLock<Pixels>,
     caret_stops: OnceLock<ParleyCaretStops>,
@@ -58,38 +59,11 @@ struct ParleyCaretStops {
     indices: HashMap<CaretPosition, usize>,
 }
 
+#[derive(Clone, Debug)]
 struct ParleyClusterGeometry {
     text_range: Range<usize>,
     bounds: Bounds<Pixels>,
     line_index: usize,
-}
-
-fn visit_line_clusters(
-    line: Line<'_, usize>,
-    mut visit: impl FnMut(Cluster<'_, usize>, Range<f32>),
-) {
-    let mut previous_run_index = None;
-
-    for item in line.items() {
-        let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
-            continue;
-        };
-
-        let run = glyph_run.run();
-
-        if previous_run_index == Some(run.index()) {
-            continue;
-        }
-
-        previous_run_index = Some(run.index());
-        let mut inline = glyph_run.offset();
-
-        for cluster in run.visual_clusters() {
-            let advance = inline..inline + cluster.advance();
-            inline = advance.end;
-            visit(cluster, advance);
-        }
-    }
 }
 
 impl ParleyLayout {
@@ -119,6 +93,7 @@ impl ParleyLayout {
 
     fn caret_position(cursor: Cursor) -> CaretPosition {
         let gpui_affinity = cursor.affinity().into_affinity();
+
         CaretPosition {
             index: cursor.index(),
             affinity: gpui_affinity,
@@ -127,12 +102,69 @@ impl ParleyLayout {
 
     fn cursor(&self, caret: CaretPosition) -> Cursor {
         let parley_affinity = caret.affinity.into_affinity();
+
         Cursor::from_byte_index(&self.layout, caret.index, parley_affinity)
     }
 
     fn cursor_position(layout: &Layout<usize>, cursor: Cursor) -> (f64, f64) {
         let geometry = cursor.geometry(layout, 0.0);
+
         (geometry.y0, geometry.x0)
+    }
+
+    fn visit_line_clusters(
+        line: Line<'_, usize>,
+        mut visit: impl FnMut(Cluster<'_, usize>, Range<f32>, Range<f32>),
+    ) {
+        let mut previous_run = None;
+
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                continue;
+            };
+
+            let run = glyph_run.run();
+
+            if previous_run == Some(run.index()) {
+                continue;
+            }
+
+            previous_run = Some(run.index());
+            let metrics = run.font_metrics();
+            let mut inline = glyph_run.offset();
+            let mut clusters = run.visual_clusters();
+            let mut atom_has_glyphs = false;
+            let mut at_atom_start = true;
+
+            // GPUI requests baseline alignment for all text, so paint fragments share a baseline.
+            let vertical =
+                glyph_run.baseline() - metrics.ascent..glyph_run.baseline() + metrics.descent;
+
+            while let Some(cluster) = clusters.next() {
+                if (run.is_rtl() && at_atom_start)
+                    || (!run.is_rtl() && !cluster.is_ligature_continuation())
+                {
+                    let first = if cluster.is_ligature_continuation() {
+                        clusters
+                            .clone()
+                            .find(|cluster| !cluster.is_ligature_continuation())
+                            .expect("Native runs contain complete ligatures")
+                    } else {
+                        cluster
+                    };
+
+                    atom_has_glyphs = first.glyphs().next().is_some();
+                }
+
+                at_atom_start = !cluster.is_ligature_continuation();
+
+                if atom_has_glyphs {
+                    let advance = inline..inline + cluster.advance();
+                    inline = advance.end;
+                    visit(cluster, advance, vertical.clone());
+                }
+            }
+        }
     }
 
     fn collect_caret_stops(
@@ -142,36 +174,23 @@ impl ParleyLayout {
     ) -> ParleyCaretStops {
         let mut stops = Vec::with_capacity((graphemes.len() + 2) * 2);
         let mut indices = HashMap::with_capacity((graphemes.len() + 2) * 2);
+
         let grapheme_boundaries = std::iter::once(0)
             .chain(graphemes.iter().map(|range| range.end))
             .collect::<HashSet<_>>();
 
         for line in layout.lines() {
             let block = f64::from(line.metrics().block_min_coord);
-            visit_line_clusters(line, |cluster, advance| {
+
+            Self::visit_line_clusters(line, |cluster, advance, _vertical| {
                 let range = cluster.text_range();
+                let start = CaretPosition::attached_to_next_cluster(range.start);
+                let end = CaretPosition::attached_to_previous_cluster(range.end);
+
                 let (left, right) = if cluster.is_rtl() {
-                    (
-                        CaretPosition {
-                            index: range.end,
-                            affinity: CaretAffinity::Upstream,
-                        },
-                        CaretPosition {
-                            index: range.start,
-                            affinity: CaretAffinity::Downstream,
-                        },
-                    )
+                    (end, start)
                 } else {
-                    (
-                        CaretPosition {
-                            index: range.start,
-                            affinity: CaretAffinity::Downstream,
-                        },
-                        CaretPosition {
-                            index: range.end,
-                            affinity: CaretAffinity::Upstream,
-                        },
-                    )
+                    (start, end)
                 };
 
                 for (caret, inline) in [(left, advance.start), (right, advance.end)] {
@@ -191,6 +210,7 @@ impl ParleyLayout {
         if stops.is_empty() {
             let cursor = Cursor::from_byte_index(layout, text_len, Affinity::Upstream);
             let (block, inline) = Self::cursor_position(layout, cursor);
+
             Self::push_caret_stop(
                 &mut stops,
                 &mut indices,
@@ -219,6 +239,7 @@ impl ParleyLayout {
         }
 
         indices.insert(caret, stops.len());
+
         stops.push(ParleyCaretStop {
             caret,
             block,
@@ -236,11 +257,13 @@ impl ParleyLayout {
         let stops = self.caret_stops.get_or_init(|| {
             Self::collect_caret_stops(&self.layout, self.text.len(), self.graphemes())
         });
+
         if let Some(idx) = stops.indices.get(&caret).copied() {
             return Some(idx);
         }
 
         let cursor = self.cursor(caret);
+
         if let Some(idx) = stops.indices.get(&Self::caret_position(cursor)).copied() {
             return Some(idx);
         }
@@ -255,6 +278,7 @@ impl ParleyLayout {
 
         search.ok().or_else(|| {
             let insertion_idx = search.unwrap_err();
+
             [insertion_idx.checked_sub(1), Some(insertion_idx)]
                 .into_iter()
                 .flatten()
@@ -302,14 +326,24 @@ impl ParleyLayout {
         }
     }
 
-    fn line_index_at_block(&self, block: f32) -> usize {
+    pub(super) fn line_index_at_block(&self, block: f32) -> usize {
+        if block < 0. {
+            return 0;
+        }
+
+        let line_idx = self
+            .inline_lines
+            .partition_point(|line| f32::from(line.origin.y) <= block)
+            .saturating_sub(1);
+
         self.layout
-            .lines()
-            .position(|line| {
+            .get(line_idx)
+            .filter(|line| {
                 let metrics = line.metrics();
 
                 block >= metrics.block_min_coord && block < metrics.block_max_coord
             })
+            .map(|_line| line_idx)
             .unwrap_or_else(|| self.layout.len().saturating_sub(1))
     }
 
@@ -317,10 +351,7 @@ impl ParleyLayout {
         let mut geometries = Vec::new();
 
         for (line_index, line) in self.layout.lines().enumerate() {
-            let Some(inline_line) = self.inline_lines.get(line_index).copied() else {
-                continue;
-            };
-            visit_line_clusters(line, |cluster, advance| {
+            Self::visit_line_clusters(line, |cluster, advance, vertical| {
                 let left = px(advance.start);
                 let right = px(advance.end);
 
@@ -328,8 +359,8 @@ impl ParleyLayout {
                     geometries.push(ParleyClusterGeometry {
                         text_range: cluster.text_range(),
                         bounds: Bounds::new(
-                            point(left, inline_line.origin.y),
-                            size(right - left, inline_line.size.height),
+                            point(left, px(vertical.start)),
+                            size(right - left, px(vertical.end - vertical.start)),
                         ),
                         line_index,
                     });

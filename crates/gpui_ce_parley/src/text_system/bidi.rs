@@ -3,8 +3,9 @@ use anyhow::{Result, bail};
 use gpui::{
     Bounds, CaretAffinity, CaretMovement, CaretPosition, InlineBidiScope, InlineBoxRequest,
     InlineRangeGeometry, InlineTextStyle, ParagraphDirection, Pixels, PlatformTextLayout, Point,
-    ResolvedDirection, Size, TextBoundary as Boundary, TextDirection as Direction, TextMovement,
-    TextRangeExt, TextRun, TextSelectionKind, UnicodeBidi, VisualDirection,
+    ResolvedDirection, Size, TextBoundary as Boundary, TextDirection as Direction,
+    TextLayoutOptions, TextMovement, TextRangeExt, TextRun, TextSelectionKind, UnicodeBidi,
+    VisualDirection,
 };
 use std::{cmp::Reverse, ops::Range};
 
@@ -412,9 +413,9 @@ pub(super) fn prepare_bidi_text(
     runs: &[TextRun],
     text_styles: &[InlineTextStyle],
     inline_boxes: &[InlineBoxRequest],
-    direction: ParagraphDirection,
-    unicode_bidi: UnicodeBidi,
+    options: TextLayoutOptions,
     bidi_scopes: &[InlineBidiScope],
+    insert_base_direction_marker: bool,
 ) -> Result<PreparedBidiText> {
     // Declaration order breaks ties between insertions at the same byte offset.
     #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -423,6 +424,12 @@ pub(super) fn prepare_bidi_text(
         Open,
         CloseAfterOpen,
     }
+
+    let TextLayoutOptions {
+        direction,
+        unicode_bidi,
+        ..
+    } = options;
 
     let mut prepared_boxes = inline_boxes.to_vec();
 
@@ -512,7 +519,7 @@ pub(super) fn prepare_bidi_text(
         backend_to_source.extend(std::iter::repeat_n(source_idx, character.len_utf8()));
     };
 
-    if let Some(root_direction) = root_direction {
+    if insert_base_direction_marker && let Some(root_direction) = root_direction {
         let marker = match root_direction {
             ResolvedDirection::LeftToRight => '\u{200e}',
             ResolvedDirection::RightToLeft => '\u{200f}',
@@ -636,7 +643,7 @@ fn remap_runs(text: &str, map: &SourceMap, source_runs: &[TextRun]) -> (Vec<Text
 mod tests {
     use super::{SourceMap, prepare_bidi_text, remap_runs};
     use crate::text_system::tests::text_run;
-    use gpui::{ParagraphDirection, UnicodeBidi};
+    use gpui::{ParagraphDirection, TextLayoutOptions, UnicodeBidi};
     use gpui_fonts::IBM_PLEX;
 
     #[test]
@@ -663,9 +670,13 @@ mod tests {
             &[text_run(intermediate, IBM_PLEX.family)],
             &[],
             &[],
-            ParagraphDirection::LeftToRight,
-            UnicodeBidi::Isolate,
+            TextLayoutOptions {
+                direction: ParagraphDirection::LeftToRight,
+                unicode_bidi: UnicodeBidi::Isolate,
+                ..Default::default()
+            },
             &[],
+            true,
         )
         .unwrap();
 

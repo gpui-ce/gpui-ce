@@ -4,10 +4,10 @@ use fontique::Blob;
 use fonts::{empty_font_context, family_names, register_font_blobs};
 use gpui::{
     Bounds, ColorGlyphKind, Font, FontId, FontMetrics, GlyphId, GlyphRasterizer, InlineBidiScope,
-    InlineBoxRequest, InlineLayout, InlineLayoutRequest, InlineTextMetrics, InlineTextStyle,
-    InlineVisualLine, LineLayout, Pixels, PlatformTextSystem, PositionedInlineBox,
-    PreparedRasterStyle, RasterStyleRequest, RasterizedGlyph, RenderGlyphParams, ResolvedDirection,
-    Size, TextAlign, TextLayoutRequest, TextRenderingMode, TextRun,
+    InlineBoxRequest, InlineLayout, InlineLayoutRequest, InlineTextStyle, InlineVisualLine,
+    LineLayout, Pixels, PlatformTextSystem, PositionedInlineBox, PreparedRasterStyle,
+    RasterStyleRequest, RasterizedGlyph, RenderGlyphParams, ResolvedDirection, Size, TextAlign,
+    TextLayoutRequest, TextRenderingMode, TextRun,
 };
 use parking_lot::{Mutex, RwLock};
 use parley::{FontContext, LayoutContext};
@@ -122,7 +122,8 @@ struct ParleyInlineLayoutParams<'a> {
     boxes: &'a [InlineBoxRequest],
     text_styles: &'a [InlineTextStyle],
     line_height: Pixels,
-    text_metrics: InlineTextMetrics,
+    base_font: &'a Font,
+    wrap: bool,
     bidi_scopes: &'a [InlineBidiScope],
 }
 
@@ -422,7 +423,8 @@ impl PlatformTextSystem for ParleyTextSystem {
                     boxes: request.boxes,
                     text_styles: request.text_styles,
                     line_height: request.line_height,
-                    text_metrics: request.text_metrics,
+                    base_font: request.base_font,
+                    wrap: request.wrap,
                     bidi_scopes: request.bidi_scopes,
                 }),
             })
