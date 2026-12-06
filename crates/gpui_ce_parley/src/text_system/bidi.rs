@@ -1,26 +1,21 @@
+use crate::text_system::native_layout::ParleyLayout;
+use anyhow::{Result, bail};
 use gpui::{
-    Bounds, CaretMovement, CaretPosition, InlineBidiScope, InlineBoxRequest, InlineRangeGeometry,
-    InlineTextStyle, ParagraphDirection, Pixels, PlatformTextLayout, Point, ResolvedDirection,
-    Size, TextBoundary as Boundary, TextDirection as Direction, TextMovement, TextRangeExt,
-    TextRun, TextSelectionKind, UnicodeBidi, VisualDirection,
+    Bounds, CaretAffinity, CaretMovement, CaretPosition, InlineBidiScope, InlineBoxRequest,
+    InlineRangeGeometry, InlineTextStyle, ParagraphDirection, Pixels, PlatformTextLayout, Point,
+    ResolvedDirection, Size, TextBoundary as Boundary, TextDirection as Direction, TextMovement,
+    TextRangeExt, TextRun, TextSelectionKind, UnicodeBidi, VisualDirection,
 };
-use std::{cmp::Reverse, ops::Range, sync::Arc};
+use std::{cmp::Reverse, ops::Range};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct SourceMap {
     source_to_backend: Vec<usize>,
     backend_to_source: Vec<usize>,
+    box_ranges: Vec<Range<usize>>,
 }
 
 impl SourceMap {
-    /// Maps each byte offset to itself in both directions, including the end of the text.
-    fn from_byte_len(byte_len: usize) -> Self {
-        Self {
-            source_to_backend: (0..=byte_len).collect(),
-            backend_to_source: (0..=byte_len).collect(),
-        }
-    }
-
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "Reserved for composing preparation stages.")
@@ -37,6 +32,7 @@ impl SourceMap {
                 .iter()
                 .map(|idx| self.source_index(*idx))
                 .collect(),
+            box_ranges: next.box_ranges.clone(),
         }
     }
 
@@ -62,8 +58,13 @@ impl SourceMap {
     }
 
     fn backend_caret(&self, caret: CaretPosition) -> CaretPosition {
+        let index = match caret.affinity {
+            CaretAffinity::Upstream => self.backend_index(caret.index),
+            CaretAffinity::Downstream => self.backend_index_after_boxes(caret.index),
+        };
+
         CaretPosition {
-            index: self.backend_index(caret.index),
+            index,
             affinity: caret.affinity,
         }
     }
@@ -76,39 +77,19 @@ impl SourceMap {
         self.backend_index(range.start)..self.backend_index(range.end)
     }
 
-    fn remap_runs(&self, text: &str, source_runs: &[TextRun]) -> (Vec<TextRun>, Vec<usize>) {
-        let last_source_byte = self.source_to_backend.len().saturating_sub(2);
-        let mut source_end = 0;
-        let mut backend_end = 0;
+    fn backend_index_after_boxes(&self, source_idx: usize) -> usize {
+        let index = self.backend_index(source_idx);
+        let box_idx = self.box_ranges.partition_point(|range| range.start < index);
 
-        source_runs
-            .iter()
-            .enumerate()
-            .filter_map(|(run_idx, run)| {
-                source_end += run.len;
-                let start = backend_end;
+        self.box_ranges
+            .get(box_idx)
+            .filter(|range| range.start == index)
+            .map_or(index, |range| range.end)
+    }
 
-                // Clamp trailing controls to the final source byte, as for leading controls.
-                backend_end = if run_idx + 1 == source_runs.len() {
-                    text.len()
-                } else {
-                    text.ceil_char_boundary(
-                        self.backend_to_source[..text.len()]
-                            .partition_point(|idx| (*idx).min(last_source_byte) < source_end),
-                    )
-                };
-
-                (backend_end > start).then(|| {
-                    (
-                        TextRun {
-                            len: backend_end - start,
-                            ..run.clone()
-                        },
-                        run_idx,
-                    )
-                })
-            })
-            .unzip()
+    fn backend_text_range(&self, range: Range<usize>) -> Range<usize> {
+        let end = self.backend_index(range.end);
+        self.backend_index_after_boxes(range.start).min(end)..end
     }
 }
 
@@ -116,15 +97,11 @@ impl SourceMap {
 pub(super) struct SourceMappedLayout {
     source_len: usize,
     map: SourceMap,
-    inner: Arc<dyn PlatformTextLayout>,
+    inner: ParleyLayout,
 }
 
 impl SourceMappedLayout {
-    pub(super) fn new(
-        source_len: usize,
-        map: SourceMap,
-        inner: Arc<dyn PlatformTextLayout>,
-    ) -> Self {
+    pub(super) fn new(source_len: usize, map: SourceMap, inner: ParleyLayout) -> Self {
         Self {
             source_len,
             map,
@@ -244,8 +221,33 @@ impl PlatformTextLayout for SourceMappedLayout {
         byte_range: Range<usize>,
         line_height: Pixels,
     ) -> Vec<Bounds<Pixels>> {
-        self.inner
-            .selection_bounds(self.map.backend_range(byte_range), line_height)
+        let range = self.map.backend_text_range(byte_range);
+        let boxes = &self.map.box_ranges;
+        let first_box = boxes.partition_point(|box_range| box_range.end <= range.start);
+        let mut boxes = boxes[first_box..]
+            .iter()
+            .take_while(|box_range| box_range.start < range.end)
+            .peekable();
+
+        if boxes.peek().is_none() {
+            return self.inner.selection_bounds(range, line_height);
+        }
+
+        let mut bounds = Vec::new();
+        let mut start = range.start;
+
+        for box_range in boxes {
+            bounds.extend(
+                self.inner
+                    .selection_bounds(start..box_range.start, line_height),
+            );
+            start = box_range.end;
+        }
+
+        bounds.extend(self.inner.selection_bounds(start..range.end, line_height));
+        bounds.sort_by_key(|bounds| (bounds.origin.y, bounds.origin.x));
+
+        bounds
     }
 
     fn inline_geometry(&self, range: Range<usize>) -> Option<Vec<InlineRangeGeometry>> {
@@ -255,7 +257,7 @@ impl PlatformTextLayout for SourceMappedLayout {
 
         Some(
             self.inner
-                .inline_geometry(self.map.backend_range(range))
+                .inline_geometry(self.map.backend_text_range(range))
                 .unwrap_or_default(),
         )
     }
@@ -263,14 +265,7 @@ impl PlatformTextLayout for SourceMappedLayout {
     fn inline_geometry_for_ranges(&self, ranges: &[Range<usize>]) -> Vec<Vec<InlineRangeGeometry>> {
         let ranges = ranges
             .iter()
-            .cloned()
-            .map(|range| {
-                if range.is_empty() {
-                    0..0
-                } else {
-                    self.map.backend_range(range)
-                }
-            })
+            .map(|range| self.map.backend_text_range(range.clone()))
             .collect::<Vec<_>>();
 
         self.inner.inline_geometry_for_ranges(&ranges)
@@ -368,39 +363,6 @@ pub(super) struct PreparedBidiText {
     pub(super) map: SourceMap,
 }
 
-impl PreparedBidiText {
-    fn remap(
-        text: String,
-        map: SourceMap,
-        source_runs: &[TextRun],
-        text_styles: &[InlineTextStyle],
-        inline_boxes: &[InlineBoxRequest],
-    ) -> Self {
-        let (runs, run_sources) = map.remap_runs(&text, source_runs);
-
-        Self {
-            text,
-            runs,
-            run_sources,
-            text_styles: text_styles
-                .iter()
-                .map(|style| InlineTextStyle {
-                    range: map.backend_range(style.range.clone()),
-                    ..style.clone()
-                })
-                .collect(),
-            inline_boxes: inline_boxes
-                .iter()
-                .map(|inline_box| InlineBoxRequest {
-                    index: map.backend_index(inline_box.index),
-                    ..*inline_box
-                })
-                .collect(),
-            map,
-        }
-    }
-}
-
 // Unicode controls: https://www.unicode.org/reports/tr9/#Directional_Formatting_Characters
 // CSS mappings: https://www.w3.org/TR/css-writing-modes-4/#propdef-unicode-bidi
 fn controls_for_scope(
@@ -453,7 +415,7 @@ pub(super) fn prepare_bidi_text(
     direction: ParagraphDirection,
     unicode_bidi: UnicodeBidi,
     bidi_scopes: &[InlineBidiScope],
-) -> PreparedBidiText {
+) -> Result<PreparedBidiText> {
     // Declaration order breaks ties between insertions at the same byte offset.
     #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
     enum InsertionPhase {
@@ -462,12 +424,22 @@ pub(super) fn prepare_bidi_text(
         CloseAfterOpen,
     }
 
+    let mut prepared_boxes = inline_boxes.to_vec();
+
+    if prepared_boxes
+        .iter()
+        .any(|inline_box| !text.is_char_boundary(inline_box.index))
+    {
+        bail!("inline box index does not align with the input text");
+    }
+
+    prepared_boxes.sort_by_key(|inline_box| inline_box.index);
+    let mut inline_boxes = prepared_boxes.iter_mut().peekable();
     let root_direction = match direction {
         ParagraphDirection::Auto => None,
         ParagraphDirection::LeftToRight => Some(ResolvedDirection::LeftToRight),
         ParagraphDirection::RightToLeft => Some(ResolvedDirection::RightToLeft),
     };
-
     let root_scope = root_direction.map(|direction| InlineBidiScope {
         range: 0..text.len(),
         direction,
@@ -525,69 +497,165 @@ pub(super) fn prepare_bidi_text(
 
     insertions.sort_by_key(|insertion| (insertion.0, insertion.1, insertion.2, insertion.3));
 
-    let mut prepared = match root_direction {
-        Some(ResolvedDirection::LeftToRight) => "\u{200e}",
-        Some(ResolvedDirection::RightToLeft) => "\u{200f}",
-        None => "",
+    let mut insertions = insertions.into_iter().peekable();
+
+    let mut prepared = String::new();
+    let mut backend_to_source = vec![0];
+    let mut source_to_backend = vec![0; text.len() + 1];
+    let mut box_ranges = Vec::new();
+
+    let append_synthetic = |character: char,
+                            source_idx: usize,
+                            prepared: &mut String,
+                            backend_to_source: &mut Vec<usize>| {
+        prepared.push(character);
+        backend_to_source.extend(std::iter::repeat_n(source_idx, character.len_utf8()));
+    };
+
+    if let Some(root_direction) = root_direction {
+        let marker = match root_direction {
+            ResolvedDirection::LeftToRight => '\u{200e}',
+            ResolvedDirection::RightToLeft => '\u{200f}',
+        };
+        append_synthetic(marker, 0, &mut prepared, &mut backend_to_source);
     }
-    .to_owned();
 
-    let mut map = SourceMap::from_byte_len(0);
-    map.source_to_backend[0] = prepared.len();
-    map.backend_to_source.resize(prepared.len() + 1, 0);
-
-    let mut source_start = 0;
-
-    let end = (
-        text.len(),
-        InsertionPhase::CloseAfterOpen,
-        Reverse(0),
-        0,
-        "",
-    );
-
-    for (source_idx, phase, _boundary, _order, control) in
-        insertions.into_iter().chain(std::iter::once(end))
+    for (source_idx, character) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), '\0')))
     {
-        let backend_start = prepared.len();
-        prepared.push_str(&text[source_start..source_idx]);
+        while let Some((_idx, _phase, _boundary, _order, control)) =
+            insertions.next_if(|insertion| {
+                insertion.0 == source_idx && insertion.1 != InsertionPhase::CloseAfterOpen
+            })
+        {
+            prepared.push_str(control);
 
-        map.source_to_backend
-            .extend(backend_start + 1..=prepared.len());
-
-        map.backend_to_source.extend(source_start + 1..=source_idx);
-        prepared.push_str(control);
-
-        map.backend_to_source
-            .extend(std::iter::repeat_n(source_idx, control.len()));
-
-        if phase != InsertionPhase::CloseAfterOpen {
-            map.source_to_backend[source_idx] = prepared.len();
+            backend_to_source.extend(std::iter::repeat_n(source_idx, control.len()));
         }
 
-        source_start = source_idx;
+        source_to_backend[source_idx] = prepared.len();
+
+        let box_start = prepared.len();
+
+        while let Some(inline_box) =
+            inline_boxes.next_if(|inline_box| inline_box.index == source_idx)
+        {
+            inline_box.index = prepared.len();
+            append_synthetic(
+                '\u{fffc}',
+                source_idx,
+                &mut prepared,
+                &mut backend_to_source,
+            );
+        }
+
+        if box_start < prepared.len() {
+            box_ranges.push(box_start..prepared.len());
+        }
+
+        while let Some((_idx, _phase, _boundary, _order, control)) =
+            insertions.next_if(|insertion| insertion.0 == source_idx)
+        {
+            prepared.push_str(control);
+
+            backend_to_source.extend(std::iter::repeat_n(source_idx, control.len()));
+        }
+
+        if source_idx == text.len() {
+            break;
+        }
+
+        prepared.push(character);
+        for byte_offset in 1..=character.len_utf8() {
+            backend_to_source.push(source_idx + byte_offset);
+            source_to_backend[source_idx + byte_offset] =
+                prepared.len() - character.len_utf8() + byte_offset;
+        }
     }
 
-    PreparedBidiText::remap(prepared, map, runs, text_styles, inline_boxes)
+    let map = SourceMap {
+        source_to_backend,
+        backend_to_source,
+        box_ranges,
+    };
+    let (runs, run_sources) = remap_runs(&prepared, &map, runs);
+    let text_styles = text_styles
+        .iter()
+        .map(|style| InlineTextStyle {
+            range: map.backend_range(style.range.clone()),
+            ..style.clone()
+        })
+        .collect();
+    Ok(PreparedBidiText {
+        text: prepared,
+        runs,
+        run_sources,
+        text_styles,
+        inline_boxes: prepared_boxes,
+        map,
+    })
+}
+
+fn remap_runs(text: &str, map: &SourceMap, source_runs: &[TextRun]) -> (Vec<TextRun>, Vec<usize>) {
+    let last_source_byte = map.source_to_backend.len().saturating_sub(2);
+    let mut source_end = 0;
+    let mut backend_end = 0;
+
+    source_runs
+        .iter()
+        .enumerate()
+        .filter_map(|(run_idx, run)| {
+            source_end += run.len;
+            let start = backend_end;
+
+            // Clamp trailing controls to the final source byte, as for leading controls.
+            backend_end = if run_idx + 1 == source_runs.len() {
+                text.len()
+            } else {
+                text.ceil_char_boundary(
+                    map.backend_to_source[..text.len()]
+                        .partition_point(|idx| (*idx).min(last_source_byte) < source_end),
+                )
+            };
+
+            (backend_end > start).then(|| {
+                (
+                    TextRun {
+                        len: backend_end - start,
+                        ..run.clone()
+                    },
+                    run_idx,
+                )
+            })
+        })
+        .unzip()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PreparedBidiText, SourceMap, prepare_bidi_text};
+    use super::{SourceMap, prepare_bidi_text, remap_runs};
     use crate::text_system::tests::text_run;
-    use gpui::{
-        InlineBoxRequest, InlineTextStyle, ParagraphDirection, UnicodeBidi, VerticalAlign, px, size,
-    };
+    use gpui::{ParagraphDirection, UnicodeBidi};
     use gpui_fonts::IBM_PLEX;
 
     #[test]
     fn source_maps_compose_multibyte_removal_and_inserted_controls() {
+        fn from_byte_len(byte_len: usize) -> SourceMap {
+            SourceMap {
+                source_to_backend: (0..=byte_len).collect(),
+                backend_to_source: (0..=byte_len).collect(),
+                box_ranges: Vec::new(),
+            }
+        }
+
         let source = "é  中";
         let intermediate = "é 中";
 
         let first = SourceMap {
             source_to_backend: vec![0, 1, 2, 3, 3, 4, 5, 6],
             backend_to_source: vec![0, 1, 2, 4, 5, 6, 7],
+            box_ranges: Vec::new(),
         };
 
         let next = prepare_bidi_text(
@@ -598,7 +666,8 @@ mod tests {
             ParagraphDirection::LeftToRight,
             UnicodeBidi::Isolate,
             &[],
-        );
+        )
+        .unwrap();
 
         let composed = first.then(&next.map);
 
@@ -609,9 +678,9 @@ mod tests {
             [0, 0, 0, 0, 0, 0, 0, 1, 2, 4, 5, 6, 7, 7, 7, 7]
         );
 
-        for map in [SourceMap::from_byte_len(0), composed.clone()] {
-            let source_identity = SourceMap::from_byte_len(map.source_to_backend.len() - 1);
-            let backend_identity = SourceMap::from_byte_len(map.backend_to_source.len() - 1);
+        for map in [from_byte_len(0), composed.clone()] {
+            let source_identity = from_byte_len(map.source_to_backend.len() - 1);
+            let backend_identity = from_byte_len(map.backend_to_source.len() - 1);
 
             assert_eq!(source_identity.then(&map), map);
             assert_eq!(map.then(&backend_identity), map);
@@ -622,32 +691,15 @@ mod tests {
 
         let runs = ["é", " ", " ", "中"].map(|text| text_run(text, IBM_PLEX.family));
 
-        let mut styles = [InlineTextStyle {
-            range: 4..source.len(),
-            font_size: px(20.),
-            line_height: px(28.),
-        }];
+        let (remapped_runs, run_sources) = remap_runs(&next.text, &composed, &runs);
 
-        let mut boxes = [InlineBoxRequest {
-            id: 42,
-            index: 4,
-            size: size(px(12.), px(16.)),
-            vertical_align: VerticalAlign::Baseline,
-        }];
-
-        let prepared = PreparedBidiText::remap(next.text, composed, &runs, &styles, &boxes);
-
-        assert_eq!(prepared.run_sources, [0, 1, 3]);
+        assert_eq!(run_sources, [0, 1, 3]);
 
         assert_eq!(
-            prepared.runs.iter().map(|run| run.len).collect::<Vec<_>>(),
+            remapped_runs.iter().map(|run| run.len).collect::<Vec<_>>(),
             [8, 1, 6]
         );
 
-        styles[0].range = 9..12;
-        boxes[0].index = 9;
-
-        assert_eq!(prepared.text_styles, styles);
-        assert_eq!(prepared.inline_boxes, boxes);
+        assert_eq!(composed.backend_range(4..source.len()), 9..12);
     }
 }

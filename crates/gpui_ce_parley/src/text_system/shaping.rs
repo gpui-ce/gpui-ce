@@ -2,10 +2,13 @@ use crate::text_system::{
     BoundedCache, ParleyBrush, ParleyLayoutParams, ParleyLayoutResult, ParleyState,
     ParleyTextSystem,
     bidi::{SourceMap, SourceMappedLayout, prepare_bidi_text},
+    fonts::{empty_font_context, resolve_face},
     native_layout::ParleyLayout,
     run_ranges,
 };
+
 use anyhow::{Context as _, Result};
+use fontique::Blob;
 use gpui::{
     Bounds, Font, FontVariation, GlyphId, InlineBoxRequest, InlineTextMetrics, InlineTextStyle,
     InlineVisualLine, LineLayout, PaintFragment, PaintStyle, Pixels, PlatformTextLayout,
@@ -16,11 +19,11 @@ use gpui::{
 use parley::{
     Alignment, AlignmentOptions, CHROMIUM_LINE_BREAK_OVERRIDE, FontFamily, FontFamilyName,
     FontFeature, FontFeatures, FontStyle, FontVariation as ParleyFontVariation, FontWeight,
-    InlineBox, InlineBoxKind, Layout, LineHeight, PositionedLayoutItem, StyleProperty,
-    setting::Tag,
+    InlineBox, Layout, LineHeight, PositionedLayoutItem, StyleProperty, setting::Tag,
 };
 
 use skrifa::instance::NormalizedCoord;
+
 use std::{
     borrow::Cow,
     sync::{Arc, atomic::Ordering},
@@ -122,13 +125,13 @@ impl ParleyTextSystem {
             direction,
             unicode_bidi,
             bidi_scopes,
-        );
+        )?;
         let text = prepared.text.as_str();
         let runs = prepared.runs.as_slice();
         let text_styles = prepared.text_styles.as_slice();
         let inline_boxes = prepared.inline_boxes.as_slice();
         let run_ranges = run_ranges(runs);
-        let line_height = if text.is_empty() {
+        let line_height = if source_text_len == 0 {
             text_styles
                 .last()
                 .map(|style| style.line_height)
@@ -209,8 +212,47 @@ impl ParleyTextSystem {
             let mut state = self.parley.lock();
             let ParleyState {
                 font_context,
+                box_font_context,
                 layout_context,
             } = &mut *state;
+            let use_box_font = source_text_len == 0
+                && !inline_boxes.is_empty()
+                && !runs.first().is_some_and(|run| {
+                    resolve_face(font_context, &family_lists[0], &run.font)
+                        .is_some_and(|face| face.charmap().is_some())
+                });
+
+            let registered_family = use_box_font
+                .then(|| {
+                    font_context
+                        .collection
+                        .family_names()
+                        .next()
+                        .map(str::to_owned)
+                })
+                .flatten();
+
+            let (font_context, box_font_family) = if !use_box_font {
+                (font_context, None)
+            } else if let Some(family) = registered_family {
+                (font_context, Some(family))
+            } else {
+                // Parley needs a face to shape the box clusters. A private collection keeps
+                // this face out of text font matching.
+                let context = box_font_context.get_or_insert_with(|| {
+                    let mut context = empty_font_context();
+                    let data: &'static [u8] = include_bytes!("../../assets/inline-objects.ttf");
+                    let families = context
+                        .collection
+                        .register_fonts(Blob::new(Arc::new(data)), None);
+                    assert!(!families.is_empty(), "invalid embedded inline object font");
+
+                    context
+                });
+
+                (context, Some("GPUI Inline Objects".into()))
+            };
+
             let mut builder = layout_context.ranged_builder(font_context, text, 1.0, false);
             builder.set_line_break_override(Some(CHROMIUM_LINE_BREAK_OVERRIDE));
             builder.push_default(StyleProperty::FontSize(f32::from(font_size)));
@@ -232,7 +274,7 @@ impl ParleyTextSystem {
             }
 
             let mut push_style = |property, range| {
-                if text.is_empty() {
+                if source_text_len == 0 {
                     builder.push_default(property);
                 } else {
                     builder.push(property, range);
@@ -242,7 +284,7 @@ impl ParleyTextSystem {
             for (run_index, run) in runs.iter().enumerate() {
                 let descriptor = &run.font;
                 let range = run_ranges[run_index].clone();
-                if range.is_empty() && !text.is_empty() {
+                if range.is_empty() && source_text_len != 0 {
                     continue;
                 }
 
@@ -300,14 +342,14 @@ impl ParleyTextSystem {
                 );
             }
 
-            for inline_box in inline_boxes {
-                if inline_box.index > text.len() || !text.is_char_boundary(inline_box.index) {
-                    anyhow::bail!("inline box index does not align with the input text");
-                }
+            if let Some(family) = &box_font_family {
+                let family = FontFamilyName::Named(Cow::Borrowed(family));
+                builder.push_default(StyleProperty::FontFamily(family.into()));
+            }
 
+            for inline_box in inline_boxes {
                 builder.push_inline_box(InlineBox {
                     id: inline_box.id,
-                    kind: InlineBoxKind::InFlow,
                     index: inline_box.index,
                     width: f32::from(inline_box.size.width),
                     height: f32::from(inline_box.size.height),
@@ -323,6 +365,16 @@ impl ParleyTextSystem {
 
             layout
         };
+
+        if !text.is_empty() {
+            layout.set_alignment(
+                parley_alignment(text_align),
+                AlignmentOptions {
+                    align_when_overflowing: true,
+                    last_line_alignment: None,
+                },
+            );
+        }
 
         if let Some((wrap_width, max_lines)) = wrap {
             if let Some(max_lines) = max_lines {
@@ -372,24 +424,6 @@ impl ParleyTextSystem {
                 _ => Pixels::ZERO,
             }
         });
-
-        if empty_alignment.is_none() {
-            let alignment = match text_align {
-                TextAlign::Start => Alignment::Start,
-                TextAlign::End => Alignment::End,
-                TextAlign::Left => Alignment::Left,
-                TextAlign::Center => Alignment::Center,
-                TextAlign::Right => Alignment::Right,
-            };
-
-            layout.align(
-                alignment,
-                AlignmentOptions {
-                    align_when_overflowing: true,
-                    last_line_alignment: None,
-                },
-            );
-        }
 
         let paragraph_direction = if layout.is_rtl() {
             ResolvedDirection::RightToLeft
@@ -447,23 +481,6 @@ impl ParleyTextSystem {
                 };
 
                 let run = glyph_run.run();
-                let normalized_coords = run
-                    .normalized_coords()
-                    .iter()
-                    .map(|coord| NormalizedCoord::from_bits(coord.to_bits()))
-                    .collect::<Vec<_>>();
-                let shaping_variations = self
-                    .automatic_optical_sizing
-                    .then(|| [FontVariation::new(*b"opsz", run.font_size())]);
-
-                let font_id = self.font_instances.write().intern(
-                    run.font().data.clone(),
-                    run.font().index,
-                    &normalized_coords,
-                    run.synthesis(),
-                    shaping_variations.as_ref().map_or(&[], |settings| settings),
-                )?;
-
                 let baseline = glyph_run.baseline();
                 let run_metrics = glyph_run.run().font_metrics();
 
@@ -495,6 +512,23 @@ impl ParleyTextSystem {
                 if source_text_len == 0 {
                     continue;
                 }
+
+                let normalized_coords = run
+                    .normalized_coords()
+                    .iter()
+                    .map(|coord| NormalizedCoord::from_bits(coord.to_bits()))
+                    .collect::<Vec<_>>();
+                let shaping_variations = self
+                    .automatic_optical_sizing
+                    .then(|| [FontVariation::new(*b"opsz", run.font_size())]);
+
+                let font_id = self.font_instances.write().intern(
+                    run.font().data.clone(),
+                    run.font().index,
+                    &normalized_coords,
+                    run.synthesis(),
+                    shaping_variations.as_ref().map_or(&[], |settings| settings),
+                )?;
 
                 let glyphs = {
                     let font_instances = self.font_instances.read();
@@ -576,7 +610,6 @@ impl ParleyTextSystem {
         }
 
         let mut size = size(px(layout.width()), px(layout.height()));
-
         if empty_alignment.is_some() {
             size.width = Pixels::ZERO;
         }
@@ -594,14 +627,11 @@ impl ParleyTextSystem {
             );
         }
 
-        let native = ParleyLayout::new(layout, paragraph_text, inline_lines.clone());
-
         let platform_layout: Arc<dyn PlatformTextLayout> = Arc::new(SourceMappedLayout::new(
             source_text_len,
             prepared.map,
-            Arc::new(native),
+            ParleyLayout::new(layout, paragraph_text, inline_lines.clone()),
         ));
-
         let line_layout = LineLayout {
             font_size,
             width,
@@ -628,5 +658,15 @@ impl ParleyTextSystem {
         result.apply_source_runs(source_runs, &prepared.run_sources);
 
         Ok(result)
+    }
+}
+
+fn parley_alignment(text_align: TextAlign) -> Alignment {
+    match text_align {
+        TextAlign::Start => Alignment::Start,
+        TextAlign::End => Alignment::End,
+        TextAlign::Left => Alignment::Left,
+        TextAlign::Center => Alignment::Center,
+        TextAlign::Right => Alignment::Right,
     }
 }

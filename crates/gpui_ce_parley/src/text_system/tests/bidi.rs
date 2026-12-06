@@ -257,7 +257,8 @@ fn isolate_override_inserts_css_controls() {
             direction,
             unicode_bidi,
             scope.as_slice(),
-        );
+        )
+        .unwrap();
 
         assert_eq!(prepared.text, expected, "{name}");
     }
