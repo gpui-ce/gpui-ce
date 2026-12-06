@@ -1,8 +1,7 @@
 use crate::text_system::{
-    BoundedCache, ParleyBrush, ParleyLayoutParams, ParleyLayoutResult, ParleyState,
-    ParleyTextSystem,
+    BoundedCache, ParleyLayoutParams, ParleyLayoutResult, ParleyState, ParleyTextSystem,
     bidi::{SourceMap, SourceMappedLayout, prepare_bidi_text},
-    fonts::{empty_font_context, resolve_face},
+    fonts::{empty_font_context, font_attributes, resolve_face},
     native_layout::ParleyLayout,
     run_ranges,
 };
@@ -18,8 +17,9 @@ use gpui::{
 
 use parley::{
     Alignment, AlignmentOptions, CHROMIUM_LINE_BREAK_OVERRIDE, FontFamily, FontFamilyName,
-    FontFeature, FontFeatures, FontStyle, FontVariation as ParleyFontVariation, FontWeight,
-    InlineBox, Layout, LineHeight, PositionedLayoutItem, StyleProperty, setting::Tag,
+    FontFeature, FontFeatures, FontVariation as ParleyFontVariation, InlineBox, Layout, LineHeight,
+    PositionedLayoutItem, StyleProperty, TextStyle as ParleyTextStyle,
+    setting::Tag,
 };
 
 use skrifa::instance::NormalizedCoord;
@@ -57,7 +57,7 @@ pub(super) struct ParagraphCacheKey {
     line_height: Option<Pixels>,
 }
 
-pub(super) type ParagraphCache = BoundedCache<ParagraphCacheKey, Layout<ParleyBrush>, 512>;
+pub(super) type ParagraphCache = BoundedCache<ParagraphCacheKey, Layout<usize>, 512>;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct ParagraphResultCacheKey {
@@ -82,6 +82,43 @@ impl ParleyLayoutResult {
 }
 
 impl ParleyTextSystem {
+    fn font_style<'a>(&'a self, font: &'a Font) -> Result<ParleyTextStyle<'a, 'a, usize>> {
+        let families = self
+            .font_families(font)
+            .chain(
+                self.fallback_families
+                    .iter()
+                    .map(|family| FontFamilyName::Named(Cow::Borrowed(family.as_str()))),
+            )
+            .collect::<Vec<_>>();
+
+        let features = font
+            .features
+            .tag_value_list()
+            .iter()
+            .map(|(tag, value)| {
+                let tag = Tag::parse(tag)
+                    .with_context(|| format!("invalid OpenType feature tag '{tag}'"))?;
+                let value = (*value)
+                    .try_into()
+                    .context("OpenType feature value is larger than u16")?;
+
+                Ok(FontFeature::new(tag, value))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        let attributes = font_attributes(font);
+
+        Ok(ParleyTextStyle {
+            font_family: FontFamily::List(Cow::Owned(families)),
+            font_weight: attributes.weight,
+            font_width: attributes.width,
+            font_style: attributes.style,
+            font_features: FontFeatures::List(Cow::Owned(features)),
+            ..Default::default()
+        })
+    }
+
     pub(super) fn parley_paragraph_layout(
         &self,
         params: ParleyLayoutParams<'_>,
@@ -167,36 +204,6 @@ impl ParleyTextSystem {
         let mut layout = if let Some(layout) = self.paragraph_cache.lock().get(&cache_key) {
             layout
         } else {
-            let family_lists =
-                runs.iter()
-                    .map(|run| {
-                        self.font_families(&run.font)
-                            .chain(self.fallback_families.iter().map(|family| {
-                                FontFamilyName::Named(Cow::Borrowed(family.as_str()))
-                            }))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>();
-            let feature_lists = runs
-                .iter()
-                .map(|run| {
-                    let descriptor = &run.font;
-                    descriptor
-                        .features
-                        .tag_value_list()
-                        .iter()
-                        .map(|(tag, value)| {
-                            let tag = Tag::parse(tag)
-                                .with_context(|| format!("invalid OpenType feature tag '{tag}'"))?;
-                            let value = (*value).try_into().with_context(|| {
-                                format!("OpenType feature '{tag}' value is larger than u16")
-                            })?;
-
-                            Ok(FontFeature::new(tag, value))
-                        })
-                        .collect::<Result<Vec<_>>>()
-                })
-                .collect::<Result<Vec<_>>>()?;
             let inline_optical_settings = self.automatic_optical_sizing.then(|| {
                 text_styles
                     .iter()
@@ -218,7 +225,14 @@ impl ParleyTextSystem {
             let use_box_font = source_text_len == 0
                 && !inline_boxes.is_empty()
                 && !runs.first().is_some_and(|run| {
-                    resolve_face(font_context, &family_lists[0], &run.font)
+                    let families =
+                        self.font_families(&run.font)
+                            .chain(self.fallback_families.iter().map(|family| {
+                                FontFamilyName::Named(Cow::Borrowed(family.as_str()))
+                            }))
+                            .collect::<Vec<_>>();
+
+                    resolve_face(font_context, &families, &run.font)
                         .is_some_and(|face| face.charmap().is_some())
                 });
 
@@ -282,37 +296,23 @@ impl ParleyTextSystem {
             };
 
             for (run_index, run) in runs.iter().enumerate() {
-                let descriptor = &run.font;
                 let range = run_ranges[run_index].clone();
+
                 if range.is_empty() && source_text_len != 0 {
                     continue;
                 }
 
+                let style = self.font_style(&run.font)?;
+
                 for property in [
-                    StyleProperty::FontFamily(FontFamily::from(family_lists[run_index].as_slice())),
-                    StyleProperty::FontWeight(FontWeight::new(descriptor.weight.0)),
-                    StyleProperty::FontWidth(parley::FontWidth::from_percentage(
-                        descriptor.width.0,
-                    )),
-                    StyleProperty::FontStyle(match descriptor.style {
-                        gpui::FontStyle::Normal => FontStyle::Normal,
-                        gpui::FontStyle::Italic => FontStyle::Italic,
-                        gpui::FontStyle::Oblique => FontStyle::Oblique(None),
-                    }),
-                    StyleProperty::Brush(ParleyBrush {
-                        source_run: run_index,
-                    }),
+                    style.font_family.into(),
+                    style.font_weight.into(),
+                    style.font_width.into(),
+                    style.font_style.into(),
+                    style.font_features.into(),
+                    StyleProperty::Brush(run_index),
                 ] {
                     push_style(property, range.clone());
-                }
-
-                if !feature_lists[run_index].is_empty() {
-                    push_style(
-                        StyleProperty::FontFeatures(FontFeatures::from(
-                            feature_lists[run_index].as_slice(),
-                        )),
-                        range.clone(),
-                    );
                 }
 
                 if let Some(letter_spacing) = run.letter_spacing {
@@ -552,7 +552,7 @@ impl ParleyTextSystem {
                 };
 
                 let start = px(glyph_run.offset()) - line_x;
-                let source_run = glyph_run.style().brush.source_run;
+                let source_run = glyph_run.style().brush;
 
                 paint_fragments.push(PaintFragment {
                     source_run,
