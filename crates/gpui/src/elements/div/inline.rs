@@ -109,8 +109,6 @@ impl InlineDocument {
                 let bidi_scopes = document.bidi_scopes();
 
                 let layout = text_system.layout_inline(InlineLayoutRequest {
-                    text: &document.text,
-                    runs: &document.runs,
                     text_styles: &document.text_styles,
                     bidi_scopes: &bidi_scopes,
                     ..probe

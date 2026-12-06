@@ -2,17 +2,18 @@ use super::{test_system, test_system_with_fonts, text_run};
 
 use crate::{
     test_support::{
-        OVERFLOW_CASES, OVERFLOW_TEXT, OverflowParagraph, SCALE_FACTOR, first_group_color,
-        logical_bounds, open_overflow_paragraph, quads, second_group_color, update_view,
+        CapturedParagraphs, OVERFLOW_CASES, OVERFLOW_TEXT, OverflowParagraph, ParagraphProbe,
+        SCALE_FACTOR, first_group_color, logical_bounds, open_overflow_paragraph, quads,
+        second_group_color, update_view,
     },
     text_system::ParleyTextSystem,
 };
 
 use gpui::{
-    Bounds, Context, FontWeight as GpuiFontWeight, FontWidth, HeadlessAppContext, HighlightStyle,
-    Hsla, InlineLayout, IntoElement, Pixels, PlatformTextSystem, Point, Render, StyledText,
-    TestTextSystem, TextAlign, TextLayoutOptions, TextLayoutRequest, TruncateFrom, Window,
-    WindowHandle, div, font, prelude::*, px, size,
+    Bounds, CaretPosition, Context, FontWeight as GpuiFontWeight, FontWidth, HeadlessAppContext,
+    HighlightStyle, Hsla, InlineLayout, IntoElement, Pixels, PlatformTextSystem, Point, Render,
+    StyledText, TestTextSystem, TextAlign, TextLayout, TextLayoutOptions, TextLayoutRequest,
+    TruncateFrom, Window, WindowHandle, div, font, prelude::*, px, size,
 };
 use gpui_fonts::{IBM_PLEX, IBM_PLEX_SEMIBOLD, LILEX, NOTO_SANS};
 
@@ -523,6 +524,99 @@ fn block_paragraph_remeasures_nowrap_overflow_and_restores_original_text() {
             text.as_ref() == "hello gpui-ce",
             width == FontWidth::CONDENSED
         );
+    }
+}
+
+const FORMATTING_PARITY_TEXT: &str = "  café\t \r\n  words with different spacing and enough content to trigger truncation as the available width gets narrower.  ";
+
+struct FormattingParity {
+    width: Pixels,
+    standalone: TextLayout,
+    inline: CapturedParagraphs,
+}
+
+impl Render for FormattingParity {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let text = || highlighted(FORMATTING_PARITY_TEXT, first_group_color());
+        let standalone = text();
+        self.standalone = standalone.layout().clone();
+
+        let style = || {
+            div()
+                .w(self.width)
+                .font_family(IBM_PLEX.family)
+                .text_size(px(14.))
+                .line_height(px(24.))
+                .text_center()
+                .text_ellipsis()
+                .line_clamp(2)
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .items_start()
+            .child(style().flex().flex_col().child(standalone))
+            .child(ParagraphProbe {
+                element: style().block().child(text()),
+                painted: self.inline.clone(),
+                measurements: None,
+            })
+    }
+}
+
+#[test]
+fn standalone_text_and_inline_paragraphs_share_geometry_after_reflow() {
+    let mut cx = headless();
+
+    let window = cx
+        .open_window(size(px(900.), px(200.)), |_, cx| {
+            cx.new(|_| FormattingParity {
+                width: px(800.),
+                standalone: TextLayout::default(),
+                inline: CapturedParagraphs::default(),
+            })
+        })
+        .unwrap();
+
+    cx.run_until_parked();
+
+    for (width, truncated) in [(800., false), (140., true), (800., false)] {
+        update_view(&mut cx, window, |view| view.width = px(width));
+
+        cx.update(|cx| {
+            let view = window.read(cx).unwrap();
+            let inline = view.inline.borrow();
+            let (displayed, inline_layout) = &inline[0];
+
+            assert_eq!(view.standalone.text(), displayed.as_ref(), "width {width}");
+            assert_eq!(displayed.contains('…'), truncated, "width {width}");
+
+            if !truncated {
+                assert_eq!(view.standalone.text(), FORMATTING_PARITY_TEXT);
+                assert_eq!(
+                    view.standalone.wrapped_text(),
+                    "café words with different spacing and enough content to trigger truncation as the available width gets narrower."
+                );
+            }
+
+            let shaped = view.standalone.line_layout_for_index(0).unwrap();
+            let standalone = &shaped.layout.platform_layout;
+            let inline = &inline_layout.layout.platform_layout;
+
+            assert_eq!(
+                standalone.native_lines(),
+                Some(inline_layout.lines.as_slice())
+            );
+
+            assert_eq!(standalone.size(), inline.size());
+
+            assert_eq!(
+                standalone.caret_bounds(CaretPosition::default(), px(24.)),
+                inline.caret_bounds(CaretPosition::default(), px(24.)),
+            );
+        });
     }
 }
 

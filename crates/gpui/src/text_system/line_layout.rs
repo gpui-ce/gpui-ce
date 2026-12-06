@@ -616,6 +616,10 @@ impl ShapedTextLayout {
 
     /// Returns the width of the widest line, capped at `wrap_width` when set.
     pub fn width(&self) -> Pixels {
+        if self.layout.platform_layout.native_lines().is_some() {
+            return self.layout.platform_layout.size().width;
+        }
+
         self.wrap_width
             .unwrap_or(Pixels::MAX)
             .min(self.layout.width)
@@ -623,6 +627,10 @@ impl ShapedTextLayout {
 
     /// Returns the size of the whole layout, with each line `line_height` tall.
     pub fn size(&self, line_height: Pixels) -> Size<Pixels> {
+        if self.layout.platform_layout.native_lines().is_some() {
+            return self.layout.platform_layout.size();
+        }
+
         Size {
             width: self.width(),
             height: line_height * self.line_count(),

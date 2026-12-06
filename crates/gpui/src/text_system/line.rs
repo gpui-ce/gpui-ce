@@ -436,6 +436,21 @@ fn paint_visual_text(
         return Ok(());
     }
 
+    if let Some(lines) = layout.platform_layout.native_lines() {
+        let lines = lines
+            .iter()
+            .map(|line| LinePaintGeometry::native(line, origin + line.origin));
+
+        return paint_visual_lines(
+            layout,
+            lines,
+            Bounds::new(origin, layout.platform_layout.size()),
+            pass,
+            window,
+            cx,
+        );
+    }
+
     let bounds = visual_text_bounds(origin, line_height, align, align_width, visual_lines);
     let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
 
