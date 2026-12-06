@@ -1517,6 +1517,13 @@ pub(crate) struct TruncationCandidate {
 }
 
 impl TruncationCandidate {
+    pub(crate) fn display_boundary(&self, idx: usize) -> Option<usize> {
+        self.retained.iter().find_map(|(range, display_start)| {
+            (!range.is_empty() && (range.start..=range.end).contains(&idx))
+                .then(|| display_start + idx - range.start)
+        })
+    }
+
     pub(crate) fn display_ranges(&self, source: &Range<usize>) -> SmallVec<[Range<usize>; 3]> {
         let mut ranges: SmallVec<[Range<usize>; 3]> = SmallVec::new();
 

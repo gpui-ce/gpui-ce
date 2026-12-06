@@ -114,7 +114,7 @@ impl InlineDocument {
                 let layout = text_system.layout_inline(InlineLayoutRequest {
                     text_styles: &document.text_styles,
                     bidi_scopes: &bidi_scopes,
-                    anchors: &[],
+                    anchors: &document.anchors,
                     ..probe
                 });
 
@@ -156,11 +156,24 @@ impl InlineDocument {
             })
             .collect();
 
+        let anchors = self
+            .anchors
+            .iter()
+            .filter_map(|anchor| {
+                Some(InlineAnchorRequest {
+                    index: candidate.display_boundary(anchor.index)?,
+                    boxes_before: 0,
+                    ..*anchor
+                })
+            })
+            .collect();
+
         Self {
             text: candidate.text.to_string(),
             runs: candidate.runs.clone(),
             text_styles,
             spans,
+            anchors,
             ..Self::default()
         }
     }

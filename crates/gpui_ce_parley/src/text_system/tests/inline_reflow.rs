@@ -1992,3 +1992,78 @@ fn absolute_anchors_follow_box_order_after_whitespace_and_bidi_mapping() {
     assert_close(before.origin.y, second_row, "anchor row offset");
     assert_close(after.origin.y, second_row, "anchor row offset");
 }
+
+struct AbsoluteEllipsis {
+    has_anchors: bool,
+    painted: CapturedParagraphs,
+}
+
+impl Render for AbsoluteEllipsis {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().items_start().child(capture_paragraphs(
+            div()
+                .block()
+                .w(px(120.))
+                .font_family(IBM_PLEX.family)
+                .text_size(px(16.))
+                .truncate()
+                .debug_selector(|| "ellipsis-anchor-paragraph".into())
+                .child("Start ")
+                .child(
+                    div()
+                        .when(self.has_anchors, |child| child.inline_flex())
+                        .absolute()
+                        .size(px(7.))
+                        .debug_selector(|| "retained-anchor".into()),
+                )
+                .child("and enough text to overflow the line by a wide margin")
+                .child(
+                    div()
+                        .when(self.has_anchors, |child| child.inline_flex())
+                        .absolute()
+                        .size(px(7.))
+                        .debug_selector(|| "dropped-anchor".into()),
+                ),
+            self.painted.clone(),
+        ))
+    }
+}
+
+#[test]
+fn ellipsis_preserves_retained_anchors_and_uses_taffy_for_dropped_anchors() {
+    let mut cx = headless();
+    let painted: CapturedParagraphs = Rc::default();
+
+    let window = cx
+        .open_window(size(px(300.), px(200.)), |_window, cx| {
+            cx.new(|_| AbsoluteEllipsis {
+                has_anchors: false,
+                painted: painted.clone(),
+            })
+        })
+        .unwrap();
+
+    cx.run_until_parked();
+
+    let (plain_text, plain) = painted.borrow()[0].clone();
+    let retained_fallback = debug_bounds(&mut cx, window.into(), "retained-anchor");
+    let dropped_fallback = debug_bounds(&mut cx, window.into(), "dropped-anchor");
+
+    update_view(&mut cx, window, |view| view.has_anchors = true);
+
+    let captured = painted.borrow();
+    let (text, layout) = &captured[0];
+    let paragraph = debug_bounds(&mut cx, window.into(), "ellipsis-anchor-paragraph");
+    let retained = debug_bounds(&mut cx, window.into(), "retained-anchor");
+    let dropped = debug_bounds(&mut cx, window.into(), "dropped-anchor");
+
+    assert!(text.ends_with('…'));
+    assert_eq!(*text, plain_text);
+    assert_eq!(layout.lines, plain.lines);
+    assert_eq!(layout.size, plain.size);
+    assert_eq!(layout.anchors.len(), 1);
+    assert_eq!(layout.anchors[0].id, 0);
+    assert!(retained.origin.x > retained_fallback.origin.x);
+    assert!((retained.origin.x - paragraph.origin.x - layout.anchors[0].origin.x).abs() < px(1.));
+    assert_eq!(dropped, dropped_fallback);
+}
