@@ -255,7 +255,17 @@ impl ParleyTextSystem {
 
         for &[start, end] in boundaries.array_windows() {
             if let Some(inline_box) = boxes.next_if(|inline_box| inline_box.index == start) {
+                if let Some(parent) = &inline_box.parent_style {
+                    let mut style = inline_style(&parent.font)?;
+                    self.apply_inline_metrics(&mut style, parent.font_size, parent.line_height);
+                    builder.push_style_span(style);
+                }
+
                 builder.push_inline_box(parley_inline_box(inline_box));
+
+                if inline_box.parent_style.is_some() {
+                    builder.pop_style_span();
+                }
 
                 continue;
             }
