@@ -83,6 +83,10 @@ pub struct InlineLayout {
     pub alignment_offset: Pixels,
     /// The natural size of the complete layout.
     pub size: Size<Pixels>,
+    /// The content width with all soft wrapping opportunities taken.
+    pub min_content_width: Pixels,
+    /// The content width with only hard breaks taken.
+    pub max_content_width: Pixels,
 }
 
 /// The text interaction model that a backend provides for one laid-out string.

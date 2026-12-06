@@ -750,6 +750,82 @@ fn inline_sizing_depends_on_parent_context() {
     }
 }
 
+#[derive(Default)]
+struct IntrinsicGrid {
+    min_content: bool,
+    nowrap: bool,
+}
+
+impl Render for IntrinsicGrid {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let grid = div().grid();
+        let grid = if self.min_content {
+            // Leave the flexible track only its intrinsic minimum.
+            grid.w(px(1.)).grid_cols_min_content(1)
+        } else {
+            grid.grid_cols_max_content(1)
+        };
+
+        let paragraph = div()
+            .block()
+            .font_family(IBM_PLEX.family)
+            .text_size(px(17.))
+            .line_height(px(24.))
+            .when(self.nowrap, |paragraph| paragraph.whitespace_nowrap())
+            .debug_selector(|| "intrinsic-paragraph".into())
+            .child(div().inline().text_size(px(21.)).child("before אבג "))
+            .child(
+                div()
+                    .inline_flex()
+                    .w(px(100.))
+                    .h(px(20.))
+                    .debug_selector(|| "intrinsic-box".into()),
+            )
+            .child(" after\nshort");
+
+        div().size_full().items_start().child(grid.child(paragraph))
+    }
+}
+
+#[test]
+fn intrinsic_grid_reflows_text_and_atomic_boxes_at_min_content() {
+    let mut cx = headless();
+
+    let window = cx
+        .open_window(size(px(400.), px(220.)), |_, cx| {
+            cx.new(|_| IntrinsicGrid::default())
+        })
+        .unwrap();
+
+    cx.run_until_parked();
+
+    let bounds = |cx: &mut HeadlessAppContext| {
+        ["intrinsic-paragraph", "intrinsic-box"].map(|selector| {
+            cx.debug_bounds(window.into(), selector)
+                .unwrap()
+                .unwrap_or_else(|| panic!("missing debug bounds for {selector}"))
+        })
+    };
+
+    let [max_content, wide_box] = bounds(&mut cx);
+
+    update_view(&mut cx, window, |view| view.min_content = true);
+
+    let [min_content, narrow_box] = bounds(&mut cx);
+
+    assert_close(min_content.size.width, px(100.), "min-content fits the box");
+    assert!(max_content.size.width > min_content.size.width);
+    assert!(min_content.size.height > max_content.size.height);
+    assert_eq!(narrow_box.size, wide_box.size);
+    assert_eq!(narrow_box.origin.x, min_content.origin.x);
+    assert!(narrow_box.origin.y > wide_box.origin.y);
+    assert!(narrow_box.bottom() <= min_content.bottom());
+
+    update_view(&mut cx, window, |view| view.nowrap = true);
+
+    assert_eq!(bounds(&mut cx), [max_content, wide_box]);
+}
+
 struct MixedFlow;
 
 impl Render for MixedFlow {
