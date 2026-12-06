@@ -274,6 +274,7 @@ fn assert_paragraph_break_interaction(system: &ParleyTextSystem) {
         None,
     );
     let native = &layout.platform_layout;
+    assert!(native.native_lines().is_none());
     let line_height = px(24.);
     let geometry = |caret| native.caret_bounds(caret, line_height).unwrap();
     let mut caret = native

@@ -2,10 +2,10 @@ use crate::text_system::native_layout::ParleyLayout;
 use anyhow::{Result, bail};
 use gpui::{
     Bounds, CaretAffinity, CaretMovement, CaretPosition, InlineBidiScope, InlineBoxRequest,
-    InlineRangeGeometry, InlineTextStyle, ParagraphDirection, Pixels, PlatformTextLayout, Point,
-    ResolvedDirection, Size, TextBoundary as Boundary, TextDirection as Direction,
-    TextLayoutOptions, TextMovement, TextRangeExt, TextRun, TextSelectionKind, UnicodeBidi,
-    VisualDirection,
+    InlineRangeGeometry, InlineTextStyle, InlineVisualLine, ParagraphDirection, Pixels,
+    PlatformTextLayout, Point, ResolvedDirection, Size, TextBoundary as Boundary,
+    TextDirection as Direction, TextLayoutOptions, TextMovement, TextRangeExt, TextRun,
+    TextSelectionKind, UnicodeBidi, VisualDirection,
 };
 use std::{cmp::Reverse, ops::Range};
 
@@ -141,9 +141,34 @@ impl SourceMappedLayout {
             _ => mapped,
         }
     }
+
+    fn logical_cluster(&self, caret: CaretPosition, before: bool) -> Option<Range<usize>> {
+        let mut backend_caret = self.map.backend_caret(caret);
+
+        for _attempt in 0..=self.inner.len() {
+            let range = self.inner.logical_cluster(backend_caret, before)?;
+            let source = self.map.source_range(range.clone());
+
+            if !source.is_empty() {
+                return Some(source);
+            }
+
+            backend_caret.index = if before { range.start } else { range.end };
+        }
+
+        None
+    }
 }
 
 impl PlatformTextLayout for SourceMappedLayout {
+    fn native_lines(&self) -> Option<&[InlineVisualLine]> {
+        self.inner.native_lines()
+    }
+
+    fn visual_line_index(&self, caret: CaretPosition) -> usize {
+        self.inner.visual_line_index(self.map.backend_caret(caret))
+    }
+
     fn len(&self) -> usize {
         self.source_len
     }
@@ -217,8 +242,45 @@ impl PlatformTextLayout for SourceMappedLayout {
         byte_range: Range<usize>,
         line_height: Pixels,
     ) -> Vec<Bounds<Pixels>> {
-        self.inner
-            .selection_bounds(self.map.backend_range(byte_range), line_height)
+        let mut start = self.map.backend_index_after_boxes(byte_range.start);
+        let end = self.map.backend_index(byte_range.end);
+
+        if start >= end {
+            return Vec::new();
+        }
+
+        let boxes = &self.map.box_ranges;
+        let first_box = boxes.partition_point(|box_range| box_range.end <= start);
+
+        let mut boxes = boxes[first_box..]
+            .iter()
+            .take_while(|box_range| box_range.start < end)
+            .peekable();
+
+        if boxes.peek().is_none() {
+            return self.inner.selection_bounds(start..end, line_height);
+        }
+
+        let mut bounds = Vec::new();
+
+        for box_range in boxes {
+            if start < box_range.start {
+                bounds.extend(
+                    self.inner
+                        .selection_bounds(start..box_range.start, line_height),
+                );
+            }
+
+            start = box_range.end;
+        }
+
+        if start < end {
+            bounds.extend(self.inner.selection_bounds(start..end, line_height));
+        }
+
+        bounds.sort_by_key(|bounds| (bounds.origin.y, bounds.origin.x));
+
+        bounds
     }
 
     fn inline_geometry(&self, range: Range<usize>) -> Option<Vec<InlineRangeGeometry>> {
@@ -250,37 +312,11 @@ impl PlatformTextLayout for SourceMappedLayout {
     }
 
     fn logical_cluster_before(&self, caret: CaretPosition) -> Option<Range<usize>> {
-        let mut backend_caret = self.map.backend_caret(caret);
-
-        for _attempt in 0..=self.inner.len() {
-            let range = self.inner.logical_cluster_before(backend_caret)?;
-            let source = self.map.source_range(range.clone());
-
-            if !source.is_empty() {
-                return Some(source);
-            }
-
-            backend_caret.index = range.start;
-        }
-
-        None
+        self.logical_cluster(caret, true)
     }
 
     fn logical_cluster_after(&self, caret: CaretPosition) -> Option<Range<usize>> {
-        let mut backend_caret = self.map.backend_caret(caret);
-
-        for _attempt in 0..=self.inner.len() {
-            let range = self.inner.logical_cluster_after(backend_caret)?;
-            let source = self.map.source_range(range.clone());
-
-            if !source.is_empty() {
-                return Some(source);
-            }
-
-            backend_caret.index = range.end;
-        }
-
-        None
+        self.logical_cluster(caret, false)
     }
 
     fn caret_movement(

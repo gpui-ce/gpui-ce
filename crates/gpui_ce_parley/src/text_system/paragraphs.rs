@@ -2,6 +2,7 @@ use crate::text_system::ParleyInlineLayoutParams;
 use crate::text_system::ParleyLayoutParams;
 use crate::text_system::ParleyLayoutResult;
 use crate::text_system::ParleyTextSystem;
+use crate::text_system::native_layout::fixed_line_index;
 use crate::text_system::run_ranges;
 use anyhow::Result;
 use gpui::InlineBidiScope;
@@ -12,9 +13,9 @@ use gpui::TextLayoutOptions;
 use gpui::TextLayoutRequest;
 use gpui::TextRun;
 use gpui::{
-    Bounds, CaretMovement, CaretPosition, InlineRangeGeometry, Pixels, PlatformTextLayout, Point,
-    Size, TextBoundary as Boundary, TextDirection as Direction, TextMovement, TextSelectionKind,
-    VisualDirection, is_paragraph_separator, point, px,
+    Bounds, CaretMovement, CaretPosition, InlineRangeGeometry, InlineVisualLine, Pixels,
+    PlatformTextLayout, Point, Size, TextBoundary as Boundary, TextDirection as Direction,
+    TextMovement, TextSelectionKind, VisualDirection, is_paragraph_separator, point, px,
 };
 use std::{ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -68,6 +69,14 @@ pub(super) fn local_range(source: &Range<usize>, content: &Range<usize>) -> Opti
     Some(start - content.start..end - content.start)
 }
 
+fn row_center(lines: Option<&[InlineVisualLine]>, line_idx: usize, fixed_y: f32) -> Pixels {
+    lines.map_or(px(fixed_y), |lines| {
+        let line = lines[line_idx];
+
+        line.origin.y + line.size.height / 2.
+    })
+}
+
 #[derive(Debug)]
 pub(super) struct ParagraphLayout {
     pub source: ParagraphRange,
@@ -95,20 +104,21 @@ impl ParagraphLayout {
         }
     }
 
-    fn local_point(&self, mut position: Point<Pixels>, line_height: Pixels) -> Point<Pixels> {
-        position.y -= line_height * self.first_line;
-
-        position
-    }
-
     fn edge(&self, direction: VisualDirection) -> CaretPosition {
-        let position = match direction {
-            VisualDirection::Left => point(px(f32::MAX), px(self.native.line_count() as f32 - 0.5)),
-            VisualDirection::Right => point(px(-f32::MAX), px(0.5)),
+        let (x, line_idx, fixed_y) = match direction {
+            VisualDirection::Left => {
+                let count = self.native.line_count();
+
+                (f32::MAX, count - 1, count as f32 - 0.5)
+            }
+            VisualDirection::Right => (-f32::MAX, 0, 0.5),
         };
+
+        let y = row_center(self.native.native_lines(), line_idx, fixed_y);
+
         let caret = self
             .native
-            .caret_from_pixel_point(position, px(1.0))
+            .caret_from_pixel_point(point(px(x), y), px(1.0))
             .unwrap_or_else(|caret| caret);
 
         self.global_caret(caret)
@@ -119,11 +129,17 @@ impl ParagraphLayout {
 pub(super) struct ParleyDocumentLayout {
     paragraphs: Vec<ParagraphLayout>,
     size: Size<Pixels>,
+    native_lines: Option<Vec<InlineVisualLine>>,
     graphemes: Vec<Range<usize>>,
 }
 
 impl ParleyDocumentLayout {
-    pub fn new(paragraphs: Vec<ParagraphLayout>, text: &str, size: Size<Pixels>) -> Self {
+    pub fn new(
+        paragraphs: Vec<ParagraphLayout>,
+        text: &str,
+        size: Size<Pixels>,
+        native_lines: Option<Vec<InlineVisualLine>>,
+    ) -> Self {
         let graphemes = text
             .grapheme_indices(true)
             .map(|(start, grapheme)| start..start + grapheme.len())
@@ -132,6 +148,7 @@ impl ParleyDocumentLayout {
         Self {
             paragraphs,
             size,
+            native_lines,
             graphemes,
         }
     }
@@ -144,20 +161,32 @@ impl ParleyDocumentLayout {
 
     fn paragraph_for_point(
         &self,
-        position: Point<Pixels>,
+        mut position: Point<Pixels>,
         line_height: Pixels,
-    ) -> &ParagraphLayout {
-        let line_index = if line_height > Pixels::ZERO && position.y >= Pixels::ZERO {
-            (position.y / line_height) as usize
+    ) -> (&ParagraphLayout, Point<Pixels>) {
+        let paragraph_idx = if self.native_lines.is_some() {
+            self.paragraphs
+                .partition_point(|paragraph| paragraph.block_offset <= position.y)
         } else {
-            0
-        };
-        let paragraph_idx = self
-            .paragraphs
-            .partition_point(|paragraph| paragraph.first_line <= line_index)
-            .saturating_sub(1);
+            let line_idx = fixed_line_index(position.y, line_height);
 
-        &self.paragraphs[paragraph_idx]
+            self.paragraphs
+                .partition_point(|paragraph| paragraph.first_line <= line_idx)
+        }
+        .saturating_sub(1);
+
+        let paragraph = &self.paragraphs[paragraph_idx];
+        position.y -= self.block_origin(paragraph, line_height);
+
+        (paragraph, position)
+    }
+
+    fn block_origin(&self, paragraph: &ParagraphLayout, line_height: Pixels) -> Pixels {
+        if self.native_lines.is_some() {
+            paragraph.block_offset
+        } else {
+            line_height * paragraph.first_line
+        }
     }
 
     fn adjacent_edge(
@@ -175,6 +204,19 @@ impl ParleyDocumentLayout {
 }
 
 impl PlatformTextLayout for ParleyDocumentLayout {
+    fn visual_line_index(&self, caret: CaretPosition) -> usize {
+        let paragraph = &self.paragraphs[self.paragraph_for_index(caret.index)];
+
+        paragraph.first_line
+            + paragraph
+                .native
+                .visual_line_index(paragraph.local_caret(caret))
+    }
+
+    fn native_lines(&self) -> Option<&[InlineVisualLine]> {
+        self.native_lines.as_deref()
+    }
+
     fn len(&self) -> usize {
         self.paragraphs.last().unwrap().source.separator.end
     }
@@ -201,14 +243,11 @@ impl PlatformTextLayout for ParleyDocumentLayout {
         pixel_point: Point<Pixels>,
         line_height: Pixels,
     ) -> Result<usize, usize> {
-        let paragraph = self.paragraph_for_point(pixel_point, line_height);
+        let (paragraph, position) = self.paragraph_for_point(pixel_point, line_height);
 
         paragraph
             .native
-            .byte_index_from_pixel_point(
-                paragraph.local_point(pixel_point, line_height),
-                line_height,
-            )
+            .byte_index_from_pixel_point(position, line_height)
             .map(|idx| idx + paragraph.source.content.start)
             .map_err(|idx| idx + paragraph.source.content.start)
     }
@@ -218,11 +257,11 @@ impl PlatformTextLayout for ParleyDocumentLayout {
         pixel_point: Point<Pixels>,
         line_height: Pixels,
     ) -> Result<CaretPosition, CaretPosition> {
-        let paragraph = self.paragraph_for_point(pixel_point, line_height);
+        let (paragraph, position) = self.paragraph_for_point(pixel_point, line_height);
 
         paragraph
             .native
-            .caret_from_pixel_point(paragraph.local_point(pixel_point, line_height), line_height)
+            .caret_from_pixel_point(position, line_height)
             .map(|caret| paragraph.global_caret(caret))
             .map_err(|caret| paragraph.global_caret(caret))
     }
@@ -236,7 +275,7 @@ impl PlatformTextLayout for ParleyDocumentLayout {
         let mut bounds = paragraph
             .native
             .caret_bounds(paragraph.local_caret(caret), line_height)?;
-        bounds.origin.y += line_height * paragraph.first_line;
+        bounds.origin.y += self.block_origin(paragraph, line_height);
 
         Some(bounds)
     }
@@ -276,7 +315,7 @@ impl PlatformTextLayout for ParleyDocumentLayout {
         for paragraph in &self.paragraphs {
             if let Some(local) = local_range(&byte_range, &paragraph.source.content) {
                 for mut bounds in paragraph.native.selection_bounds(local, line_height) {
-                    bounds.origin.y += line_height * paragraph.first_line;
+                    bounds.origin.y += self.block_origin(paragraph, line_height);
                     regions.push(bounds);
                 }
             }
@@ -285,10 +324,19 @@ impl PlatformTextLayout for ParleyDocumentLayout {
                 continue;
             }
 
-            let line_index = paragraph.first_line + paragraph.native.line_count() - 1;
+            let line_idx = paragraph.first_line + paragraph.native.line_count() - 1;
+
+            let (top, bottom) = if let Some(lines) = self.native_lines() {
+                let line = lines[line_idx];
+
+                (line.origin.y, line.origin.y + line.size.height)
+            } else {
+                (line_height * line_idx, line_height * (line_idx + 1))
+            };
+
             regions.push(Bounds::from_corners(
-                point(paragraph.newline.start, line_height * line_index),
-                point(paragraph.newline.end, line_height * (line_index + 1)),
+                point(paragraph.newline.start, top),
+                point(paragraph.newline.end, bottom),
             ));
         }
 
@@ -417,10 +465,14 @@ impl PlatformTextLayout for ParleyDocumentLayout {
             } else {
                 1
             };
-            let target_index = (f32::from(geometry.origin.y) as usize)
+
+            let line_idx = self.visual_line_index(caret);
+
+            let target_idx = line_idx
                 .checked_add_signed(delta)
-                .filter(|index| *index < self.line_count());
-            let Some(target_index) = target_index else {
+                .filter(|&idx| idx < self.line_count());
+
+            let Some(target_idx) = target_idx else {
                 let index = if delta < 0 { 0 } else { self.len() };
 
                 return CaretMovement {
@@ -431,9 +483,12 @@ impl PlatformTextLayout for ParleyDocumentLayout {
                     vertical_navigation_x,
                 };
             };
+
             let x = vertical_navigation_x.unwrap_or(geometry.origin.x);
+            let y = row_center(self.native_lines(), target_idx, target_idx as f32 + 0.5);
+
             let moved = self
-                .caret_from_pixel_point(point(x, px(target_index as f32 + 0.5)), px(1.0))
+                .caret_from_pixel_point(point(x, y), px(1.0))
                 .unwrap_or_else(|caret| caret);
 
             return CaretMovement {
@@ -475,12 +530,12 @@ impl PlatformTextLayout for ParleyDocumentLayout {
         line_height: Pixels,
         kind: TextSelectionKind,
     ) -> Range<usize> {
-        let paragraph = self.paragraph_for_point(pixel_point, line_height);
-        let local = paragraph.native.selection_from_pixel_point(
-            paragraph.local_point(pixel_point, line_height),
-            line_height,
-            kind,
-        );
+        let (paragraph, position) = self.paragraph_for_point(pixel_point, line_height);
+
+        let local = paragraph
+            .native
+            .selection_from_pixel_point(position, line_height, kind);
+
         let start = local.start + paragraph.source.content.start;
         let mut end = local.end + paragraph.source.content.start;
 
@@ -694,7 +749,12 @@ impl ParleyTextSystem {
             positioned_inline_boxes.extend(result.inline_boxes);
         }
 
-        let platform_layout = ParleyDocumentLayout::new(paragraphs, text, document_size);
+        let platform_layout = ParleyDocumentLayout::new(
+            paragraphs,
+            text,
+            document_size,
+            params.inline.is_some().then(|| inline_lines.clone()),
+        );
 
         Ok(ParleyLayoutResult {
             layout: LineLayout {
