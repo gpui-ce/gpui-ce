@@ -5,9 +5,9 @@ use crate::text_system::native_layout::ParleyLayout;
 use crate::text_system::shaping::inline_visual_line;
 use crate::text_system::{ParleyState, ParleyTextSystem, run_ranges};
 use gpui::{
-    Font, FontFeatures as GpuiFontFeatures, InlineBoxRequest, InlineLayoutRequest, InlineTextStyle,
-    LineLayout, Pixels, PlatformTextSystem, TestTextSystem, TextAlign, TextLayoutOptions, TextRun,
-    VerticalAlign, font, hsla, px, size,
+    Font, FontFeatures as GpuiFontFeatures, InlineBoxRequest, InlineBoxStyle, InlineLayoutRequest,
+    InlineTextStyle, LineLayout, Pixels, PlatformTextSystem, Size, TestTextSystem, TextAlign,
+    TextLayoutOptions, TextRun, VerticalAlign, font, hsla, px, size,
 };
 use gpui_fonts::{IBM_PLEX, LILEX, SOURCE_SERIF};
 use parley::LineHeight;
@@ -44,6 +44,21 @@ fn decoration_offsets_are_y_down_from_the_baseline() {
             "{family}: strikethrough={strikethrough:?}, ascent={:?}",
             layout.ascent
         );
+    }
+}
+
+pub(super) fn box_request(
+    box_id: u64,
+    byte_idx: usize,
+    size: Size<Pixels>,
+    vertical_align: VerticalAlign,
+) -> InlineBoxRequest {
+    InlineBoxRequest {
+        id: box_id,
+        index: byte_idx,
+        size,
+        vertical_align,
+        parent_style: None,
     }
 }
 
@@ -175,12 +190,9 @@ fn inline_alignment_uses_parent_font_and_keeps_it_in_both_caches() {
         font(IBM_PLEX.family),
         font(SOURCE_SERIF.family),
     ];
-    let boxes = [InlineBoxRequest {
-        id: 1,
-        index: 0,
-        size: size(px(8.), px(8.)),
-        vertical_align: VerticalAlign::Middle,
-    }];
+
+    let box_size = size(px(8.), px(8.));
+    let boxes = [box_request(1, 0, box_size, VerticalAlign::Middle)];
 
     let glyph_ids = |layout: &LineLayout| {
         layout
@@ -376,14 +388,9 @@ fn inline_layout_flows_boxes_with_styled_wrapped_text() {
             VerticalAlign::Bottom,
         ),
     ]
-    .map(
-        |(id, index, width, height, vertical_align)| InlineBoxRequest {
-            id,
-            index,
-            size: size(px(width), px(height)),
-            vertical_align,
-        },
-    );
+    .map(|(box_id, byte_idx, width, height, align)| {
+        box_request(box_id, byte_idx, size(px(width), px(height)), align)
+    });
 
     let base_font = font(IBM_PLEX.family);
     let metrics = system.font_metrics(system.font_id(&base_font).unwrap());
@@ -478,20 +485,41 @@ fn inline_layout_flows_boxes_with_styled_wrapped_text() {
 }
 
 #[test]
+fn middle_aligned_box_uses_its_enclosing_span() {
+    let system = test_system();
+    let font = font(IBM_PLEX.family);
+    let runs = [text_run("text", IBM_PLEX.family)];
+    let request = inline_request("text", &runs, &font);
+    let metrics = system.font_metrics(system.font_id(&font).unwrap());
+
+    for font_size in [px(18.), px(32.), px(18.)] {
+        let boxes = [InlineBoxRequest {
+            parent_style: Some(InlineBoxStyle {
+                font: font.clone(),
+                font_size,
+                line_height: px(40.),
+            }),
+            ..box_request(0, 0, size(px(16.), px(18.)), VerticalAlign::Middle)
+        }];
+
+        let layout = system.layout_inline(InlineLayoutRequest {
+            boxes: &boxes,
+            ..request
+        });
+        let inline_box = &layout.boxes[0];
+        let line = layout.lines[inline_box.line_index];
+        let baseline = line.origin.y + line.baseline;
+        let expected = metrics.x_height(font_size) / 2.;
+
+        assert!((baseline - inline_box.bounds.center().y - expected).abs() < px(0.01));
+    }
+}
+
+#[test]
 fn inline_layout_supports_documents_containing_only_boxes() {
     let boxes = [
-        InlineBoxRequest {
-            id: 1,
-            index: 0,
-            size: size(px(30.0), px(12.0)),
-            vertical_align: VerticalAlign::Baseline,
-        },
-        InlineBoxRequest {
-            id: 2,
-            index: 0,
-            size: size(px(20.0), px(36.0)),
-            vertical_align: VerticalAlign::Middle,
-        },
+        box_request(1, 0, size(px(30.), px(12.)), VerticalAlign::Baseline),
+        box_request(2, 0, size(px(20.), px(36.)), VerticalAlign::Middle),
     ];
 
     let fontless = ParleyTextSystem::new(TestTextSystem);

@@ -599,7 +599,7 @@ impl ParleyTextSystem {
                 })
                 .map(|inline_box| InlineBoxRequest {
                     index: inline_box.index.min(source.content.end) - source.content.start,
-                    ..*inline_box
+                    ..inline_box.clone()
                 })
                 .collect::<Vec<_>>();
             let paragraph_bidi_scopes = bidi_scopes

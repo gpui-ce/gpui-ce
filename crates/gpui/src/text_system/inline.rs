@@ -18,7 +18,7 @@ pub struct InlineBidiScope {
 }
 
 /// An atomic element inserted at a UTF-8 boundary in an inline document.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct InlineBoxRequest {
     /// Identifier returned with the positioned box.
     pub id: u64,
@@ -28,6 +28,8 @@ pub struct InlineBoxRequest {
     pub size: Size<Pixels>,
     /// Vertical alignment within the line containing this element.
     pub vertical_align: crate::VerticalAlign,
+    /// Resolved typography of the enclosing span, or the paragraph defaults.
+    pub parent_style: Option<InlineBoxStyle>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -45,6 +47,17 @@ impl InlineBoxRequest {
             VerticalAlign::Bottom => line_height - self.size.height,
         }
     }
+}
+
+/// Typography used to align a box inside a nested inline span.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct InlineBoxStyle {
+    /// Font used by the enclosing span.
+    pub font: Font,
+    /// Resolved font size.
+    pub font_size: Pixels,
+    /// Resolved line height.
+    pub line_height: Pixels,
 }
 
 /// Resolved font size and line height for part of an inline document.
