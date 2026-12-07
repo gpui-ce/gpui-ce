@@ -19,30 +19,17 @@
 //!     .on_click(|_, _, _| {})
 //!     .child("Hello");
 //! ```
-
-#[cfg(debug_assertions)]
-use crate::{PaintQuad, TextAlign};
-
-#[cfg(test)]
 use crate::{
-    AnyWindowHandle, Context, HighlightStyle, InputEvent, Keystroke, StyledText, TestAppContext,
-    canvas, hsla, util::FluentBuilder,
-};
-
-#[cfg(test)]
-use std::{cell::Cell, rc::Weak};
-
-use crate::{
-    Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, AppContext, Bounds, ClickEvent,
-    CursorStyle, DispatchPhase, Display, Element, ElementId, Entity, EntityId, ExternalDragPayload,
+    Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, Bounds, ClickEvent, CursorStyle,
+    DispatchPhase, Display, Element, ElementId, Entity, EntityId, ExternalDragPayload,
     FlexDirection, FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId,
-    InspectorElementId, IntoElement, IsZero, KeyContext, KeyDownEvent, KeyUpEvent, KeyboardButton,
-    KeyboardClickEvent, LayoutId, ModifiersChangedEvent, MouseButton, MouseClickEvent,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent,
-    OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels, Point, PointerChangeCause, Render,
-    ScrollWheelEvent, SharedString, Size, Style, StyleRefinement, StyleTransitionContext,
-    StyleTransitionState, StyleTransitions, Styled, Task, TooltipId, Visibility, Window,
-    WindowControlArea, point, px, size,
+    ImageCacheProvider, InspectorElementId, IntoElement, IsZero, KeyContext, KeyDownEvent,
+    KeyUpEvent, KeyboardButton, KeyboardClickEvent, LayoutId, ModifiersChangedEvent, MouseButton,
+    MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent,
+    MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels, Point,
+    PointerChangeCause, Render, ScrollWheelEvent, SharedString, Size, Style, StyleRefinement,
+    StyleTransitionContext, StyleTransitionState, StyleTransitions, Styled, Task, TooltipId,
+    Visibility, Window, WindowControlArea, context::AppContextEntity, point, px, size,
 };
 use collections::HashMap;
 use gpui_util::ResultExt;
@@ -60,8 +47,6 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-
-use super::ImageCacheProvider;
 
 mod inline;
 pub(crate) use inline::InlineContent;
@@ -3669,6 +3654,7 @@ impl Interactivity {
         window: &mut Window,
         cx: &mut App,
     ) {
+        use crate::{PaintQuad, TextAlign};
         if let Some(global_id) = global_id
             && (style.debug || style.debug_below || cx.has_global::<crate::DebugBelow>())
             && hitbox.is_hovered(window)
@@ -5574,6 +5560,11 @@ impl ScrollHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        AnyWindowHandle, Context, HighlightStyle, InputEvent, Keystroke, MouseMoveEvent,
+        StyledText, TestAppContext, canvas, context::AppContextWindow, hsla, util::FluentBuilder,
+    };
+    use std::{cell::Cell, rc::Weak};
 
     #[gpui::test]
     fn inline_div_places_element_children_in_text_flow(cx: &mut TestAppContext) {
