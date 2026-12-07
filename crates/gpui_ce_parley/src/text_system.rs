@@ -378,6 +378,10 @@ impl PlatformTextLayout for SourceMappedLayout {
         self.inner.size()
     }
 
+    fn min_content_width(&self) -> Pixels {
+        self.inner.min_content_width()
+    }
+
     fn byte_index_from_pixel_point(
         &self,
         pixel_point: Point<Pixels>,
@@ -851,6 +855,7 @@ struct ParleyLayout {
     layout: Layout<ParleyBrush>,
     inline_lines: Vec<InlineVisualLine>,
     text: Arc<str>,
+    min_content_width: OnceLock<Pixels>,
     caret_stops: OnceLock<ParleyCaretStops>,
     graphemes: OnceLock<Vec<std::ops::Range<usize>>>,
 }
@@ -934,6 +939,7 @@ impl ParleyLayout {
             layout,
             inline_lines,
             text,
+            min_content_width: OnceLock::new(),
             caret_stops: OnceLock::new(),
             graphemes: OnceLock::new(),
         }
@@ -1210,6 +1216,12 @@ impl PlatformTextLayout for ParleyLayout {
         };
 
         size(width, px(self.layout.height()))
+    }
+
+    fn min_content_width(&self) -> Pixels {
+        *self
+            .min_content_width
+            .get_or_init(|| px(self.layout.calculate_content_widths().min))
     }
 
     fn byte_index_from_pixel_point(
@@ -2925,6 +2937,26 @@ mod tests {
                 ..Default::default()
             },
         )
+    }
+
+    #[test]
+    fn min_content_width_tracks_the_widest_unbreakable_run() {
+        let system = test_system();
+        let font_size = px(18.);
+        let text = "alpha beta\nalphabetic gamma delta";
+        let word = "alphabetic";
+        let runs = [text_run(text, IBM_PLEX.family)];
+
+        let unwrapped = layout_line(&system, text, font_size, &runs);
+
+        let widest_word = layout_line(&system, word, font_size, &[text_run(word, IBM_PLEX.family)]);
+
+        let min_width = unwrapped.platform_layout.min_content_width();
+        assert!((min_width - widest_word.width).abs() < px(0.01));
+
+        let wrapped = layout_wrapped(&system, text, font_size, &runs, min_width, None);
+
+        assert_eq!(wrapped.platform_layout.min_content_width(), min_width);
     }
 
     fn layout_wrapped(

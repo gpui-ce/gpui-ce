@@ -35,13 +35,14 @@ use std::{cell::Cell, rc::Weak};
 use crate::{
     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, AppContext, Bounds, ClickEvent,
     CursorStyle, DispatchPhase, Display, Element, ElementId, Entity, EntityId, ExternalDragPayload,
-    FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, InspectorElementId,
-    IntoElement, IsZero, KeyContext, KeyDownEvent, KeyUpEvent, KeyboardButton, KeyboardClickEvent,
-    LayoutId, ModifiersChangedEvent, MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement,
-    PinchEvent, Pixels, Point, PointerChangeCause, Render, ScrollWheelEvent, SharedString, Size,
-    Style, StyleRefinement, StyleTransitionContext, StyleTransitionState, StyleTransitions, Styled,
-    Task, TooltipId, Visibility, Window, WindowControlArea, point, px, size,
+    FlexDirection, FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId,
+    InspectorElementId, IntoElement, IsZero, KeyContext, KeyDownEvent, KeyUpEvent, KeyboardButton,
+    KeyboardClickEvent, LayoutId, ModifiersChangedEvent, MouseButton, MouseClickEvent,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent,
+    OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels, Point, PointerChangeCause, Render,
+    ScrollWheelEvent, SharedString, Size, Style, StyleRefinement, StyleTransitionContext,
+    StyleTransitionState, StyleTransitions, Styled, Task, TooltipId, Visibility, Window,
+    WindowControlArea, point, px, size,
 };
 use collections::HashMap;
 use gpui_util::ResultExt;
@@ -64,7 +65,7 @@ use super::ImageCacheProvider;
 
 mod inline;
 pub(crate) use inline::InlineContent;
-use inline::InlineDivFrameState;
+use inline::{InlineDivFrameState, is_in_flow_inline_container};
 #[cfg(feature = "stacker")]
 type StackSafe<T> = stacksafe::StackSafe<T>;
 #[cfg(not(feature = "stacker"))]
@@ -2797,8 +2798,21 @@ impl Element for Div {
                             .collect();
                         window.collecting_inline = previous_collecting_inline;
 
-                        let layout_id = if matches!(display, Display::Block | Display::Inline)
-                            && !collected_by_ancestor
+                        let is_flex_row = display.is_flex()
+                            && matches!(
+                                style.flex_direction,
+                                FlexDirection::Row | FlexDirection::RowReverse
+                            );
+
+                        let has_inline_run = is_flex_row
+                            && child_layout_ids.windows(2).any(|pair| {
+                                pair.iter()
+                                    .all(|&child| is_in_flow_inline_container(window, child))
+                            });
+
+                        let layout_id = if has_inline_run
+                            || (matches!(display, Display::Block | Display::Inline)
+                                && !collected_by_ancestor)
                         {
                             let (node_id, state) = InlineDivFrameState::request_layout(
                                 &style,

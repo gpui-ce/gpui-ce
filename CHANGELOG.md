@@ -42,6 +42,7 @@ Items are sorted by issue or pull request number.
 - Enabled fallback to a monochrome outline in the same font when CBDT bitmap decoding fails. Rasterization returns an error if neither source can be rendered. [#404](https://github.com/gpui-ce/gpui-ce/pull/404)
 - macOS now only uses Swash for CBDT color artwork. Other glyph rendering requests use the native renderer. [#405](https://github.com/gpui-ce/gpui-ce/pull/405)
 - Keyed Swash's font cache by source and collection face to prevent stale cache reuse when a `FontId` is reused for different font data or a different collection face. [#406](https://github.com/gpui-ce/gpui-ce/pull/406)
+- Fixed text wrapping across adjacent `.inline()` children in horizontal flex rows. [#448](https://github.com/gpui-ce/gpui-ce/pull/448)
 - Windows platform now renders CBDT emoji natively with strike resampling, native bitmap origins, and foreground opacity. Its normal dependency graph no longer enables Swash.
 
 ### Security Changes
