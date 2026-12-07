@@ -230,6 +230,12 @@ pub trait PlatformTextLayout: Send + Sync + std::fmt::Debug {
     /// Returns the natural size of the layout that the backend reports.
     fn size(&self) -> Size<Pixels>;
 
+    /// Returns the width needed when text takes every soft wrap opportunity.
+    /// Backends without intrinsic sizing can use the width of the unwrapped layout.
+    fn min_content_width(&self) -> Pixels {
+        self.size().width
+    }
+
     /// Returns the UTF-8 byte index of the cluster under a point in GPUI layout coordinates.
     ///
     /// Returns `Ok` when the point hits a cluster. Otherwise it returns `Err` with

@@ -1524,6 +1524,13 @@ pub enum Display {
     None,
 }
 
+impl Display {
+    /// Returns whether the element lays out its children with flexbox.
+    pub fn is_flex(self) -> bool {
+        matches!(self, Self::Flex | Self::InlineFlex)
+    }
+}
+
 /// Controls whether flex items stay on one line or wrap onto multiple lines.
 ///
 /// Defaults to [`FlexWrap::NoWrap`]
