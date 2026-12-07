@@ -1,10 +1,10 @@
 //! Shared paragraph fixtures for headless overflow tests.
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, AvailableSpace, Bounds, Context, Div, DivFrameState,
-    Element, ElementId, Font, GlobalElementId, HeadlessAppContext, Hsla, InlineLayout,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Render, ScaledPixels, SharedString, Styled,
-    TruncateFrom, Window, WindowHandle, div, font, hsla, prelude::*, px, size,
+    AnyWindowHandle, App, AvailableSpace, Bounds, Context, Div, DivFrameState, Element, ElementId,
+    Font, GlobalElementId, HeadlessAppContext, Hsla, InlineLayout, InspectorElementId, IntoElement,
+    LayoutId, Pixels, Render, ScaledPixels, SharedString, Styled, TruncateFrom, Window,
+    WindowHandle, div, font, hsla, prelude::*, px, size,
 };
 use gpui_fonts::IBM_PLEX;
 use std::{cell::RefCell, panic::Location, rc::Rc, sync::Arc};
