@@ -19,30 +19,17 @@
 //!     .on_click(|_, _, _| {})
 //!     .child("Hello");
 //! ```
-
-#[cfg(debug_assertions)]
-use crate::{PaintQuad, TextAlign};
-
-#[cfg(test)]
 use crate::{
-    AnyWindowHandle, Context, HighlightStyle, InputEvent, Keystroke, StyledText, TestAppContext,
-    canvas, hsla, util::FluentBuilder,
-};
-
-#[cfg(test)]
-use std::{cell::Cell, rc::Weak};
-
-use crate::{
-    Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, AppContext, Bounds, ClickEvent,
-    CursorStyle, DispatchPhase, Display, Element, ElementId, Entity, EntityId, ExternalDragPayload,
-    FlexDirection, FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId,
-    InspectorElementId, IntoElement, IsZero, KeyContext, KeyDownEvent, KeyUpEvent, KeyboardButton,
-    KeyboardClickEvent, LayoutId, ModifiersChangedEvent, MouseButton, MouseClickEvent,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent, MouseUpEvent,
-    OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels, Point, PointerChangeCause, Render,
-    ScrollWheelEvent, SharedString, Size, Style, StyleRefinement, StyleTransitionContext,
-    StyleTransitionState, StyleTransitions, Styled, Task, TooltipId, Visibility, Window,
-    WindowControlArea, point, px, size,
+    Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, Bounds, ClickEvent, CursorStyle,
+    DispatchPhase, Display, Element, ElementId, Entity, EntityId, ExternalDragPayload,
+    FlexDirection, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, HitboxId,
+    ImageCacheProvider, InspectorElementId, IntoElement, IsZero, KeyContext, KeyDownEvent,
+    KeyUpEvent, KeyboardButton, KeyboardClickEvent, LayoutId, ModifiersChangedEvent, MouseButton,
+    MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent,
+    MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels, Point,
+    PointerChangeCause, Render, ScrollWheelEvent, SharedString, Size, Style, StyleRefinement,
+    StyleTransitionContext, StyleTransitionState, StyleTransitions, Styled, Task, TooltipId,
+    Visibility, Window, WindowControlArea, context::*, point, px, size,
 };
 use collections::HashMap;
 use gpui_util::ResultExt;
@@ -60,8 +47,6 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-
-use super::ImageCacheProvider;
 
 mod inline;
 pub(crate) use inline::InlineContent;
@@ -3669,8 +3654,11 @@ impl Interactivity {
         window: &mut Window,
         cx: &mut App,
     ) {
+        use crate::{PaintQuad, TextAlign};
         if let Some(global_id) = global_id
-            && (style.debug || style.debug_below || cx.has_global::<crate::DebugBelow>())
+            && (style.debug
+                || style.debug_below
+                || cx.has_globals_of(TypeId::of::<crate::DebugBelow>()))
             && hitbox.is_hovered(window)
         {
             const FONT_SIZE: crate::Pixels = crate::Pixels(10.);
@@ -5142,27 +5130,27 @@ fn handle_tooltip_check_visible_and_update(
 #[derive(Default)]
 pub(crate) struct GroupHitboxes(HashMap<SharedString, SmallVec<[HitboxId; 1]>>);
 
-impl Global for GroupHitboxes {}
+impl crate::Global for GroupHitboxes {}
 
 impl GroupHitboxes {
     pub fn get(name: &SharedString, cx: &mut App) -> Option<HitboxId> {
-        cx.default_global::<Self>()
-            .0
-            .get(name)
-            .and_then(|bounds_stack| bounds_stack.last())
-            .cloned()
+        let entity = cx.get_global_or_insert_default::<Self>();
+        let group = entity.read(cx);
+        let hitboxes = group.0.get(name);
+        let last_hitbox = hitboxes.and_then(|bounds_stack| bounds_stack.last());
+        last_hitbox.cloned()
     }
 
     pub fn push(name: SharedString, hitbox_id: HitboxId, cx: &mut App) {
-        cx.default_global::<Self>()
-            .0
-            .entry(name)
-            .or_default()
-            .push(hitbox_id);
+        let entity = cx.get_global_or_insert_default::<Self>();
+        let mut group = entity.as_mut(cx);
+        group.0.entry(name).or_default().push(hitbox_id);
     }
 
     pub fn pop(name: &SharedString, cx: &mut App) {
-        cx.default_global::<Self>().0.get_mut(name).unwrap().pop();
+        let entity = cx.get_global_or_insert_default::<Self>();
+        let mut group = entity.as_mut(cx);
+        group.0.get_mut(name).unwrap().pop();
     }
 }
 
@@ -5574,6 +5562,11 @@ impl ScrollHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        AnyWindowHandle, Context, HighlightStyle, InputEvent, Keystroke, MouseMoveEvent,
+        StyledText, TestAppContext, canvas, context::AppContextWindow, hsla, util::FluentBuilder,
+    };
+    use std::{cell::Cell, rc::Weak};
 
     #[gpui::test]
     fn inline_div_places_element_children_in_text_flow(cx: &mut TestAppContext) {

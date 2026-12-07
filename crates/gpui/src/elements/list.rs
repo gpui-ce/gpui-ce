@@ -14,10 +14,10 @@
 //! [lists and scrolling guide](crate::_documentation::guides::lists_and_scrolling).
 
 use crate::{
-    AnyElement, App, AppContext, AvailableSpace, Bounds, ContentMask, DispatchPhase, Edges,
-    Element, EntityId, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
-    IntoElement, Overflow, Pixels, Point, ScrollDelta, ScrollWheelEvent, Size, Style,
-    StyleRefinement, Styled, Window, point, px, size,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Edges, Element, EntityId,
+    FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
+    Overflow, Pixels, Point, ScrollDelta, ScrollWheelEvent, Size, Style, StyleRefinement, Styled,
+    Window, context::AppContextEntity, point, px, size,
 };
 use collections::VecDeque;
 use refineable::Refineable as _;
@@ -2061,9 +2061,9 @@ mod test {
     use std::rc::Rc;
 
     use crate::{
-        self as gpui, AppContext, Bounds, Context, Element, FollowMode, InteractiveElement,
-        IntoElement, ListState, Render, Styled, TestAppContext, Window, canvas, div, list, point,
-        px, size,
+        self as gpui, Bounds, Context, Element, FollowMode, InteractiveElement, IntoElement,
+        ListState, Render, Styled, TestAppContext, Window, canvas, context::AppContextEntity, div,
+        list, point, px, size,
     };
 
     #[gpui::test]
