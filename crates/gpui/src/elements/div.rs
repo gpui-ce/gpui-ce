@@ -2723,6 +2723,18 @@ impl ParentElement for Div {
     }
 }
 
+/// Returns the size of the box spanning the children's laid-out bounds.
+fn enclosing_size(child_layout_ids: &[LayoutId], window: &mut Window) -> Size<Pixels> {
+    let mut child_min = point(Pixels::MAX, Pixels::MAX);
+    let mut child_max = Point::default();
+    for layout_id in child_layout_ids {
+        let child_bounds = window.layout_bounds(*layout_id);
+        child_min = child_min.min(&child_bounds.origin);
+        child_max = child_max.max(&child_bounds.bottom_right());
+    }
+    (child_max - child_min).into()
+}
+
 impl Element for Div {
     type RequestLayoutState = DivFrameState;
     type PrepaintState = Option<Hitbox>;
@@ -2871,15 +2883,6 @@ impl Element for Div {
             .as_mut()
             .map(|provider| provider.provide(window, cx));
 
-        let has_prepaint_listener = self.prepaint_listener.is_some();
-        let mut children_bounds = Vec::with_capacity(if has_prepaint_listener {
-            request_layout.child_layout_ids.len()
-        } else {
-            0
-        });
-
-        let mut child_min = point(Pixels::MAX, Pixels::MAX);
-        let mut child_max = Point::default();
         if let Some(handle) = self.interactivity.scroll_anchor.as_ref() {
             *handle.last_origin.borrow_mut() = bounds.origin - window.element_offset();
         }
@@ -2887,38 +2890,31 @@ impl Element for Div {
         request_layout.contents_in_parent_paragraph = window.current_inline_fragments.is_some();
 
         let content_size = if let Some(inline) = request_layout.standalone_inline() {
-            inline.prepare_layout(
-                bounds,
-                self.interactivity.tracked_scroll_handle.as_ref(),
-                &request_layout.child_layout_ids,
-                window,
-            )
+            inline.prepare_layout(bounds, window)
         } else if request_layout.child_layout_ids.is_empty() {
             bounds.size
-        } else if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
-            let mut state = scroll_handle.0.borrow_mut();
-            state.child_bounds = Vec::with_capacity(request_layout.child_layout_ids.len());
-            for child_layout_id in &request_layout.child_layout_ids {
-                let child_bounds = window.layout_bounds(*child_layout_id);
-                child_min = child_min.min(&child_bounds.origin);
-                child_max = child_max.max(&child_bounds.bottom_right());
-                state.child_bounds.push(child_bounds);
-            }
-            (child_max - child_min).into()
         } else {
-            for child_layout_id in &request_layout.child_layout_ids {
-                let child_bounds = window.layout_bounds(*child_layout_id);
-                child_min = child_min.min(&child_bounds.origin);
-                child_max = child_max.max(&child_bounds.bottom_right());
-
-                if has_prepaint_listener {
-                    children_bounds.push(child_bounds);
-                }
-            }
-            (child_max - child_min).into()
+            enclosing_size(&request_layout.child_layout_ids, window)
         };
 
-        if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
+        // Read the children's bounds once, so the scroll handle and the prepaint listener
+        // always observe the same list.
+        let tracked_scroll_handle = self.interactivity.tracked_scroll_handle.as_ref();
+        let mut children_bounds =
+            (tracked_scroll_handle.is_some() || self.prepaint_listener.is_some()).then(|| {
+                request_layout
+                    .child_layout_ids
+                    .iter()
+                    .map(|layout_id| window.layout_bounds(*layout_id))
+                    .collect::<Vec<_>>()
+            });
+        if let Some(scroll_handle) = tracked_scroll_handle {
+            let child_bounds = if self.prepaint_listener.is_some() {
+                children_bounds.clone()
+            } else {
+                children_bounds.take()
+            };
+            scroll_handle.0.borrow_mut().child_bounds = child_bounds.unwrap_or_default();
             scroll_handle.scroll_to_active_item();
         }
 
@@ -2983,17 +2979,8 @@ impl Element for Div {
                             }
                         });
 
-                        if has_prepaint_listener && has_standalone_inline {
-                            children_bounds.extend(
-                                request_layout
-                                    .child_layout_ids
-                                    .iter()
-                                    .map(|layout_id| window.layout_bounds(*layout_id)),
-                            );
-                        }
-
                         if let Some(listener) = self.prepaint_listener.as_ref() {
-                            listener(children_bounds, window, cx);
+                            listener(children_bounds.unwrap_or_default(), window, cx);
                         }
                     });
                 });
@@ -5574,6 +5561,84 @@ impl ScrollHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn tracked_scroll_reports_children_to_prepaint_listener(cx: &mut TestAppContext) {
+        struct ScrollView {
+            bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+            handle: ScrollHandle,
+        }
+
+        impl Render for ScrollView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let bounds = self.bounds.clone();
+                div()
+                    .on_children_prepainted(move |children, _, _| {
+                        *bounds.borrow_mut() = children;
+                    })
+                    .id("scrolling-container")
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.handle)
+                    .child(div().h(px(20.)).flex_shrink_0())
+                    .child(div().h(px(30.)).flex_shrink_0())
+            }
+        }
+
+        let captured = Rc::new(RefCell::new(Vec::new()));
+        let scroll_handle = ScrollHandle::new();
+        let window = cx.open_window(size(px(100.), px(100.)), |_, _| ScrollView {
+            bounds: captured.clone(),
+            handle: scroll_handle.clone(),
+        });
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let bounds = captured.borrow();
+        assert_eq!(bounds.len(), 2);
+        assert_eq!(bounds[0].size.height, px(20.));
+        assert_eq!(bounds[1].size.height, px(30.));
+        assert_eq!(bounds[1].top(), bounds[0].bottom());
+        assert_eq!(scroll_handle.bounds_for_item(0), Some(bounds[0]));
+        assert_eq!(scroll_handle.bounds_for_item(1), Some(bounds[1]));
+    }
+
+    #[gpui::test]
+    fn inline_tracked_scroll_matches_prepaint_listener(cx: &mut TestAppContext) {
+        let captured = Rc::new(RefCell::new(Vec::new()));
+        let listener_bounds = captured.clone();
+        let scroll_handle = ScrollHandle::new();
+        let handle = scroll_handle.clone();
+        let window = cx.add_empty_window();
+
+        window.draw(
+            point(px(10.), px(20.)),
+            size(px(160.), px(80.)),
+            move |_, _| {
+                div()
+                    .on_children_prepainted(move |bounds, _, _| {
+                        *listener_bounds.borrow_mut() = bounds;
+                    })
+                    .id("inline-scroll")
+                    .block()
+                    .w(px(160.))
+                    .track_scroll(&handle)
+                    .child("prefix ")
+                    .child(div().inline_flex().size(px(18.)))
+                    .child(" suffix")
+                    .into_any_element()
+            },
+        );
+
+        let captured = captured.borrow();
+        assert_eq!(captured.len(), 3);
+        for (ix, bounds) in captured.iter().enumerate() {
+            assert_eq!(scroll_handle.bounds_for_item(ix), Some(*bounds));
+        }
+        assert_eq!(captured[1].size, size(px(18.), px(18.)));
+    }
 
     #[gpui::test]
     fn inline_div_places_element_children_in_text_flow(cx: &mut TestAppContext) {

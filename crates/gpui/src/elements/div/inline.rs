@@ -1,4 +1,3 @@
-use crate::elements::div::ScrollHandle;
 use crate::elements::text::{
     TruncationCandidate, text_layout_fits, truncate_with_measured_candidates,
 };
@@ -541,8 +540,6 @@ impl InlineDivFrameState {
     pub(super) fn prepare_layout(
         &self,
         bounds: Bounds<Pixels>,
-        scroll_handle: Option<&ScrollHandle>,
-        children: &[LayoutId],
         window: &mut Window,
     ) -> Size<Pixels> {
         let mut fragments: FxHashMap<LayoutId, Vec<Bounds<Pixels>>> = self
@@ -628,13 +625,6 @@ impl InlineDivFrameState {
                 .unwrap_or_else(|| Bounds::new(bounds.origin, Size::default()));
 
             window.place_inline(node_id, union, Some(regions));
-        }
-
-        if let Some(scroll_handle) = scroll_handle {
-            scroll_handle.0.borrow_mut().child_bounds = children
-                .iter()
-                .map(|node_id| window.layout_bounds(*node_id))
-                .collect();
         }
 
         self.flow_child_layout_ids
