@@ -3,7 +3,7 @@ body:
     attributes:
       value: |
         > [!IMPORTANT]
-        > This form is for **first-time contributors** who need to be vouched before submitting pull requests. Please read the [Contributing Guide](https://github.com/gpui-ce/gpui-ce/blob/main/CONTRIBUTING.md) and [genAI/LLM Policy](https://github.com/gpui-ce/gpui-ce/blob/main/AI_POLICY.md) before submitting.
+        > This form is for contributors to discuss proposals before submitting pull requests. Please read the [Contributing Guide](https://github.com/gpui-ce/gpui-ce/blob/main/CONTRIBUTING.md) and [genAI/LLM Policy](https://github.com/gpui-ce/gpui-ce/blob/main/AI_POLICY.md) before submitting.
         >
         > Keep your request **concise** and write it **in your own voice** — do not generate this via genAI/LLMs. A maintainer will comment `!vouch` if your request is approved, which will add you to the list of vouched users and will allow you to open a pull request.
   - type: textarea
@@ -11,6 +11,7 @@ body:
       label: What do you want to change?
       description: |
         Describe the change you'd like to make. If there is an existing issue or discussion, link to it.
+        Proposals should be clear and concise. Describe the purpose of the change, how it affects current architecture (the code structure), the scope of the change, and any api breakages (how features function or how the api changes for end-users).
       placeholder: |
         I'd like to fix the rendering issue described in #1234 where...
     validations:
@@ -19,7 +20,7 @@ body:
     attributes:
       label: Why do you want to make this change?
       description: |
-        Explain your motivation. Why is this change important or useful?
+        Explain your motivation. Why is this change important or useful? What are the situations in which this change is useful?
       placeholder: |
         This bug affects users who...
     validations:
