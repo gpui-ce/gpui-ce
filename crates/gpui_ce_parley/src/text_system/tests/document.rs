@@ -10,8 +10,7 @@ use gpui::{
     TextRun, TextSelectionKind, UnderlineStyle, VerticalAlign, VisualDirection, hsla, point, px,
     size,
 };
-use gpui_fonts::{IBM_PLEX, LILEX};
-use std::borrow::Cow;
+use gpui_fonts::{IBM_PLEX, LILEX, NOTO_ARABIC};
 
 #[test]
 fn min_content_width_tracks_the_widest_unbreakable_run() {
@@ -152,6 +151,9 @@ fn paragraph_paint_and_carets_match_independent_layouts() {
                 width,
                 None,
             );
+
+            assert_document_structure(&text, &document);
+            assert_document_navigation(&text, &document);
 
             if width == px(500.) && !text.contains('\u{2028}') {
                 let shaped = shaped_text_layout(document.clone(), width);
@@ -593,6 +595,10 @@ fn paragraph_composition_preserves_existing_latin_wrapping_and_clamping() {
 
     for max_lines in [None, Some(0), Some(1), Some(3), Some(8)] {
         let document = layout_wrapped(&system, text, px(18.), &runs, px(80.), max_lines);
+
+        assert_document_structure(text, &document);
+        assert_document_navigation(text, &document);
+
         let previous = system
             .parley_paragraph_layout(ParleyLayoutParams {
                 text: TextLayoutRequest {
@@ -620,14 +626,15 @@ fn paragraph_composition_preserves_existing_latin_wrapping_and_clamping() {
                 .visual_lines
                 .iter()
                 .map(|line| line.text_range.clone())
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>(),
+            "line clamp {max_lines:?}"
         );
     }
 }
 
 struct DocumentCase {
     name: &'static str,
-    text: Cow<'static, str>,
+    text: &'static str,
     wrap_width: Option<Pixels>,
     line_clamp: Option<usize>,
     minimum_lines: usize,
@@ -657,7 +664,7 @@ fn document_cases() -> Vec<DocumentCase> {
     .map(
         |(name, text, width, line_clamp, minimum_lines)| DocumentCase {
             name,
-            text: Cow::Borrowed(text),
+            text,
             wrap_width: Some(width),
             line_clamp,
             minimum_lines,
@@ -668,49 +675,25 @@ fn document_cases() -> Vec<DocumentCase> {
 
     cases.push(DocumentCase {
         name: "unwrapped empty",
-        text: Cow::Borrowed(""),
+        text: "",
         wrap_width: None,
         line_clamp: None,
         minimum_lines: 1,
         exact_line_count: false,
     });
 
-    for text in paragraph_samples() {
-        for width in [px(500.), px(90.)] {
-            cases.push(DocumentCase {
-                name: "paragraph composition",
-                text: Cow::Owned(text.clone()),
-                wrap_width: Some(width),
-                line_clamp: None,
-                minimum_lines: 1,
-                exact_line_count: false,
-            });
-        }
-    }
-
-    for line_clamp in [None, Some(0), Some(1), Some(3), Some(8)] {
-        cases.push(DocumentCase {
-            name: "Latin composition clamp",
-            text: Cow::Borrowed("one two three four\nfive six seven eight\nnine ten\n"),
-            wrap_width: Some(px(80.)),
-            line_clamp,
-            minimum_lines: 1,
-            exact_line_count: false,
-        });
-    }
-
     cases
 }
 
 fn layout_document_case(system: &ParleyTextSystem, case: &DocumentCase) -> LineLayout {
     let runs = (!case.text.is_empty())
-        .then(|| text_run(&case.text, IBM_PLEX.family))
+        .then(|| text_run(case.text, IBM_PLEX.family))
         .into_iter()
         .collect::<Vec<_>>();
 
     layout_with_options(
         system,
-        &case.text,
+        case.text,
         px(18.),
         &runs,
         TextLayoutOptions {
@@ -723,12 +706,13 @@ fn layout_document_case(system: &ParleyTextSystem, case: &DocumentCase) -> LineL
 }
 
 #[test]
-fn document_structure_preserves_source_ranges_fragments_and_line_counts() {
+fn document_layout_preserves_source_ranges_and_navigation() {
     let system = test_system();
 
     for case in document_cases() {
         let layout = layout_document_case(&system, &case);
-        assert_document_structure(&case.text, &layout);
+        assert_document_structure(case.text, &layout);
+        assert_document_navigation(case.text, &layout);
 
         if case.exact_line_count {
             assert_eq!(
@@ -752,19 +736,43 @@ fn document_structure_preserves_source_ranges_fragments_and_line_counts() {
             assert!(layout.paint_fragments.is_empty());
         }
     }
-}
-
-#[test]
-fn document_navigation_preserves_source_boundaries_across_scripts_and_clamps() {
-    let system = test_system();
-
-    for case in document_cases() {
-        let layout = layout_document_case(&system, &case);
-        assert_document_navigation(&case.text, &layout);
-    }
 
     assert_paragraph_break_interaction(&system);
     assert_native_cluster_interaction(&system);
+}
+
+#[test]
+fn wrapped_arabic_word_preserves_source_caret_geometry() {
+    let system = test_system();
+    let text = "سلام\u{200b}عليكم";
+    let split = "سلام\u{200b}".len();
+    let font_size = px(24.);
+    let line_height = px(32.);
+    let run = text_run(text, NOTO_ARABIC.family);
+    let layout = layout_wrapped(&system, text, font_size, &[run], px(75.), None);
+
+    assert_document_structure(text, &layout);
+    assert_eq!(layout.visual_lines.len(), 2);
+    assert_eq!(layout.visual_lines[0].text_range.end, split);
+
+    let native = &layout.platform_layout;
+
+    for (line_idx, line) in layout.visual_lines.iter().enumerate() {
+        let (offset, _) = text[line.text_range.clone()].char_indices().nth(1).unwrap();
+        let caret = CaretPosition::attached_to_next_cluster(line.text_range.start + offset);
+        let bounds = native.caret_bounds(caret, line_height).unwrap();
+
+        assert_eq!(bounds.origin.y, line_height * line_idx);
+
+        let hit = native
+            .caret_from_pixel_point(
+                bounds.origin + point(Pixels::ZERO, line_height / 2.),
+                line_height,
+            )
+            .unwrap();
+
+        assert_eq!(hit.index, caret.index);
+    }
 }
 
 #[test]
