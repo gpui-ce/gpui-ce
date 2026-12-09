@@ -1,10 +1,29 @@
-use super::*;
-use crate::test_support::{
-    OVERFLOW_CASES, OVERFLOW_TEXT, OverflowParagraph, SCALE_FACTOR, first_group_color,
-    logical_bounds, open_overflow_paragraph, quads, second_group_color, update_view,
+use super::{test_system, test_system_with_fonts, text_run};
+
+use crate::{
+    test_support::{
+        OVERFLOW_CASES, OVERFLOW_TEXT, OverflowParagraph, SCALE_FACTOR, first_group_color,
+        logical_bounds, open_overflow_paragraph, quads, second_group_color, update_view,
+    },
+    text_system::ParleyTextSystem,
 };
-use gpui::{FontWidth, TruncateFrom};
-use gpui_fonts::NOTO_SANS;
+
+use gpui::{
+    Bounds, Context, FontWeight as GpuiFontWeight, FontWidth, HeadlessAppContext, HighlightStyle,
+    Hsla, InlineLayout, IntoElement, Pixels, PlatformTextSystem, Point, Render, StyledText,
+    TestTextSystem, TextAlign, TextLayoutOptions, TextLayoutRequest, TruncateFrom, Window,
+    WindowHandle, div, font, prelude::*, px, size,
+};
+use gpui_fonts::{IBM_PLEX, IBM_PLEX_SEMIBOLD, LILEX, NOTO_SANS};
+
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
+
+use unicode_segmentation::UnicodeSegmentation as _;
 
 const LINE_CLAMP_TEXT: &str = "A paragraph can wrap at word boundaries while keeping styled text, punctuation, and spacing together. Resize the window and this sample will follow the available width.";
 
