@@ -88,7 +88,7 @@ pub(super) fn inline_request<'a>(
 }
 
 #[test]
-fn inline_whitespace_modes_control_breaks() {
+fn inline_whitespace_modes_control_breaks_and_intrinsic_widths() {
     let system = test_system();
     let font = font(IBM_PLEX.family);
     let text = "  café\t \r\n  beta   ";
@@ -98,6 +98,7 @@ fn inline_whitespace_modes_control_breaks() {
         ..Default::default()
     }];
     let request = inline_request(text, &runs, &font);
+    let mut preserving_width = Pixels::ZERO;
 
     for (mode, expected) in [
         (WhiteSpace::Normal, vec!["café beta"]),
@@ -118,6 +119,7 @@ fn inline_whitespace_modes_control_breaks() {
 
         assert_eq!(lines, expected, "{mode:?}");
         assert_eq!(native.len(), text.len());
+        assert!(layout.min_content_width <= layout.max_content_width);
 
         let narrow = system.layout_inline(InlineLayoutRequest {
             white_space: mode,
@@ -130,9 +132,15 @@ fn inline_whitespace_modes_control_breaks() {
 
         if !mode.wraps() {
             assert_eq!(narrow.lines.len(), layout.lines.len(), "{mode:?}");
+            assert_eq!(layout.min_content_width, layout.max_content_width);
+        }
+
+        if mode == WhiteSpace::PreWrap {
+            preserving_width = layout.min_content_width;
         }
 
         if mode == WhiteSpace::BreakSpaces {
+            assert!(layout.min_content_width > preserving_width);
             assert!(narrow.lines.len() > layout.lines.len());
         }
     }
@@ -201,6 +209,7 @@ fn whitespace_spans_preserve_breaks_and_share_collapsed_spaces() {
 
     assert_eq!(layout.layout.len, text.len());
     assert_eq!(layout.lines.len(), 1);
+    assert_eq!(layout.max_content_width, Pixels::ZERO);
     assert_eq!(
         layout
             .layout
@@ -931,6 +940,8 @@ fn inline_layout_supports_documents_containing_only_boxes() {
             vec![0, 1]
         );
         assert_eq!(layout.size.width, px(30.0));
+        assert_eq!(layout.min_content_width, px(30.0));
+        assert_eq!(layout.max_content_width, px(50.0));
         assert!(layout.size.height >= px(48.0));
         assert_inline_geometry_is_contained(&layout, layout.size.width);
     }
