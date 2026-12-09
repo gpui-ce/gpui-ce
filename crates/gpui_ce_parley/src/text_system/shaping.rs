@@ -1,31 +1,39 @@
 use crate::text_system::{
-    BoundedCache, ParleyBrush, ParleyLayoutParams, ParleyLayoutResult, ParleyState,
+    BoundedCache, ParleyInlineLayoutParams, ParleyLayoutParams, ParleyLayoutResult, ParleyState,
     ParleyTextSystem,
-    bidi::{SourceMap, SourceMappedLayout, prepare_bidi_text},
-    fonts::{empty_font_context, resolve_face},
+    bidi::{
+        PreparedBidiText, PreparedTextKind, SourceMap, SourceMappedLayout, prepare_bidi_text,
+        remap_runs,
+    },
+    fonts::{empty_font_context, font_attributes, resolve_face},
     native_layout::ParleyLayout,
     run_ranges,
+    whitespace::{TextMapping, needs_whitespace_mapping, parley_whitespace},
 };
 
 use anyhow::{Context as _, Result};
 use fontique::Blob;
 use gpui::{
-    Bounds, Font, FontVariation, GlyphId, InlineBoxRequest, InlineTextMetrics, InlineTextStyle,
-    InlineVisualLine, LineLayout, PaintFragment, PaintStyle, Pixels, PlatformTextLayout,
-    PositionedInlineBox, ResolvedDirection, ShapedGlyph, TextAlign, TextLayoutOptions,
-    TextLayoutRequest, TextRun, VisualLine, align_inline_boxes, point, px, size,
+    Bounds, Font, FontVariation, GlyphId, InlineBidiScope, InlineBoxRequest, InlineTextStyle,
+    InlineVisualLine, LineLayout, PaintFragment, PaintStyle, ParagraphDirection, Pixels,
+    PlatformTextLayout, PositionedInlineBox, ResolvedDirection, ShapedGlyph, TextAlign,
+    TextLayoutOptions, TextLayoutRequest, TextRun, UnicodeBidi, VerticalAlign as GpuiVerticalAlign,
+    VisualLine, WhiteSpace, point, px, size,
 };
 
 use parley::{
-    Alignment, AlignmentOptions, CHROMIUM_LINE_BREAK_OVERRIDE, FontFamily, FontFamilyName,
-    FontFeature, FontFeatures, FontStyle, FontVariation as ParleyFontVariation, FontWeight,
-    InlineBox, Layout, LineHeight, PositionedLayoutItem, StyleProperty, setting::Tag,
+    Alignment, AlignmentOptions, BaseDirection, CHROMIUM_LINE_BREAK_OVERRIDE, FontContext,
+    FontFamily, FontFamilyName, FontFeature, FontFeatures, FontVariation as ParleyFontVariation,
+    FontVariations, InlineBox, Layout, LayoutContext, LineHeight, LineMetrics,
+    PositionedLayoutItem, StyleProperty, TextStyle as ParleyTextStyle, TreeBuilder,
+    VerticalAlign as ParleyVerticalAlign, setting::Tag,
 };
 
 use skrifa::instance::NormalizedCoord;
 
 use std::{
     borrow::Cow,
+    ops::Range,
     sync::{Arc, atomic::Ordering},
 };
 
@@ -51,20 +59,29 @@ pub(super) struct ParagraphCacheKey {
     font_generation: u64,
     text: Arc<str>,
     font_size: Pixels,
+    base_font: Option<Font>,
+    white_space: Option<WhiteSpace>,
+    direction: ParagraphDirection,
     runs: Vec<ParleyShapingRun>,
     inline_boxes: Vec<InlineBoxRequest>,
     text_styles: Vec<InlineTextStyle>,
     line_height: Option<Pixels>,
 }
 
-pub(super) type ParagraphCache = BoundedCache<ParagraphCacheKey, Layout<ParleyBrush>, 512>;
+pub(super) struct ShapedParagraph {
+    layout: Layout<usize>,
+    text: Arc<str>,
+    map: Option<SourceMap>,
+    wrapped_spaces: Vec<Range<usize>>,
+}
+
+pub(super) type ParagraphCache = BoundedCache<ParagraphCacheKey, Arc<ShapedParagraph>, 512>;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct ParagraphResultCacheKey {
     paragraph: ParagraphCacheKey,
     source_map: SourceMap,
     wrap: Option<(Pixels, Option<usize>)>,
-    inline_text_metrics: Option<InlineTextMetrics>,
     text_align: TextAlign,
     alignment_width: Option<Pixels>,
 }
@@ -81,23 +98,474 @@ impl ParleyLayoutResult {
     }
 }
 
+pub(super) fn inline_visual_line(
+    metrics: &LineMetrics,
+    empty_alignment: Option<Pixels>,
+) -> InlineVisualLine {
+    let (offset, advance) = match empty_alignment {
+        Some(offset) => (offset, Pixels::ZERO),
+        None => (
+            px(metrics.inline_min_coord + metrics.offset),
+            px(metrics.advance),
+        ),
+    };
+
+    InlineVisualLine {
+        origin: point(offset, px(metrics.block_min_coord)),
+        size: size(
+            advance,
+            px(metrics.block_max_coord - metrics.block_min_coord),
+        ),
+        baseline: px(metrics.baseline - metrics.block_min_coord),
+    }
+}
+
+fn push_inline_text(
+    builder: &mut TreeBuilder<'_, usize>,
+    mapping: &mut Option<TextMapping>,
+    text: &str,
+    range: Range<usize>,
+    mode: WhiteSpace,
+) {
+    if let Some(mapping) = mapping {
+        mapping.push_text(builder, text, range, mode.wraps());
+    } else {
+        builder.push_text(&text[range]);
+    }
+}
+
+fn parley_inline_box(inline_box: &InlineBoxRequest) -> InlineBox {
+    InlineBox {
+        id: inline_box.id,
+        index: inline_box.index,
+        width: f32::from(inline_box.size.width),
+        height: f32::from(inline_box.size.height),
+        baseline: None,
+        vertical_align: match inline_box.vertical_align {
+            GpuiVerticalAlign::Baseline => ParleyVerticalAlign::BASELINE,
+            GpuiVerticalAlign::Middle => ParleyVerticalAlign::MIDDLE,
+            GpuiVerticalAlign::Top => ParleyVerticalAlign::TOP,
+            GpuiVerticalAlign::Bottom => ParleyVerticalAlign::BOTTOM,
+        },
+    }
+}
+
 impl ParleyTextSystem {
+    pub(super) fn font_style<'a>(
+        &'a self,
+        font: &'a Font,
+    ) -> Result<ParleyTextStyle<'a, 'a, usize>> {
+        let families = self
+            .font_families(font)
+            .chain(
+                self.fallback_families
+                    .iter()
+                    .map(|family| FontFamilyName::Named(Cow::Borrowed(family.as_str()))),
+            )
+            .collect::<Vec<_>>();
+
+        let features = font
+            .features
+            .tag_value_list()
+            .iter()
+            .map(|(tag, value)| {
+                let tag = Tag::parse(tag)
+                    .with_context(|| format!("invalid OpenType feature tag '{tag}'"))?;
+                let value = (*value)
+                    .try_into()
+                    .context("OpenType feature value is larger than u16")?;
+
+                Ok(FontFeature::new(tag, value))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        let attributes = font_attributes(font);
+
+        Ok(ParleyTextStyle {
+            font_family: FontFamily::List(Cow::Owned(families)),
+            font_weight: attributes.weight,
+            font_width: attributes.width,
+            font_style: attributes.style,
+            font_features: FontFeatures::List(Cow::Owned(features)),
+            ..Default::default()
+        })
+    }
+
+    fn optical_size(&self, font_size: Pixels) -> Option<ParleyFontVariation> {
+        self.automatic_optical_sizing
+            .then(|| ParleyFontVariation::new(Tag::new(b"opsz"), f32::from(font_size)))
+    }
+
+    fn apply_inline_metrics(
+        &self,
+        style: &mut ParleyTextStyle<'_, '_, usize>,
+        font_size: Pixels,
+        line_height: Pixels,
+    ) {
+        style.font_size = f32::from(font_size);
+        style.line_height = LineHeight::Absolute(f32::from(line_height));
+
+        if let Some(variation) = self.optical_size(font_size) {
+            style.font_variations = FontVariations::List(Cow::Owned(vec![variation]));
+        }
+    }
+
+    fn prepare_inline_text(
+        &self,
+        request: TextLayoutRequest<'_>,
+        inline: &ParleyInlineLayoutParams<'_>,
+    ) -> Result<PreparedBidiText> {
+        let TextLayoutRequest {
+            text,
+            runs,
+            font_size,
+            options,
+        } = request;
+        let has_controls = (options.direction != ParagraphDirection::Auto
+            && options.unicode_bidi != UnicodeBidi::Normal)
+            || inline
+                .bidi_scopes
+                .iter()
+                .any(|scope| scope.unicode_bidi != UnicodeBidi::Normal);
+
+        if !has_controls || !needs_whitespace_mapping(inline.white_space, inline.text_styles, text)
+        {
+            return prepare_bidi_text(
+                text,
+                runs,
+                inline.text_styles,
+                inline.boxes,
+                options,
+                inline.bidi_scopes,
+                PreparedTextKind::Inline,
+            );
+        }
+
+        // Synthetic controls count as content to TreeBuilder. Resolve pending whitespace
+        // before inserting them, so they cannot keep otherwise discarded edge spaces.
+        let unformatted = prepare_bidi_text(
+            text,
+            runs,
+            inline.text_styles,
+            inline.boxes,
+            TextLayoutOptions {
+                unicode_bidi: UnicodeBidi::Normal,
+                ..options
+            },
+            &[],
+            PreparedTextKind::Inline,
+        )?;
+
+        let key = self.paragraph_key(&unformatted, font_size, Some(inline), options.direction);
+        let cached = self.paragraph_cache.lock().get(&key);
+
+        let formatted = if let Some(cached) = cached {
+            cached
+        } else {
+            let mut state = self.parley.lock();
+            let ParleyState {
+                font_context,
+                layout_context,
+                ..
+            } = &mut *state;
+            let formatted = self.build_inline_paragraph(
+                layout_context,
+                font_context,
+                &key,
+                &run_ranges(&unformatted.runs),
+                None,
+            )?;
+
+            let formatted = Arc::new(formatted);
+            self.paragraph_cache.lock().insert(key, formatted.clone());
+
+            formatted
+        };
+
+        let Some(formatting_map) = &formatted.map else {
+            return prepare_bidi_text(
+                text,
+                runs,
+                inline.text_styles,
+                inline.boxes,
+                options,
+                inline.bidi_scopes,
+                PreparedTextKind::Inline,
+            );
+        };
+
+        let map = unformatted.map.then(formatting_map);
+        let (formatted_runs, run_sources) = remap_runs(&formatted.text, &map, runs);
+
+        let mut text_styles: Vec<_> = inline
+            .text_styles
+            .iter()
+            .map(|style| InlineTextStyle {
+                range: map.backend_range(style.range.clone()),
+                ..style.clone()
+            })
+            .collect();
+
+        // Parley lets the whole collapsed sequence contribute a wrap opportunity, even
+        // when its first span disables wrapping. Keep that opportunity after remapping.
+        text_styles.extend(formatted.wrapped_spaces.iter().cloned().map(|range| {
+            let source_idx = map.source_index(range.start);
+            let metrics = inline
+                .text_styles
+                .iter()
+                .rfind(|style| style.range.contains(&source_idx));
+
+            InlineTextStyle {
+                range,
+                font_size: metrics.map_or(font_size, |style| style.font_size),
+                line_height: metrics.map_or(inline.line_height, |style| style.line_height),
+                white_space: Some(WhiteSpace::Normal),
+            }
+        }));
+
+        let boxes: Vec<_> = unformatted
+            .inline_boxes
+            .into_iter()
+            .map(|inline_box| InlineBoxRequest {
+                index: formatting_map.backend_index(inline_box.index),
+                ..inline_box
+            })
+            .collect();
+
+        let scopes: Vec<_> = inline
+            .bidi_scopes
+            .iter()
+            .filter_map(|scope| {
+                let mut range = map.backend_range(scope.range.clone());
+
+                if scope.range.is_empty() {
+                    range.end = map.backend_index_after_boxes(scope.range.start);
+                }
+
+                (!range.is_empty()).then(|| InlineBidiScope {
+                    range,
+                    ..scope.clone()
+                })
+            })
+            .collect();
+
+        let mut prepared = prepare_bidi_text(
+            &formatted.text,
+            &formatted_runs,
+            &text_styles,
+            &boxes,
+            options,
+            &scopes,
+            PreparedTextKind::FormattedInline,
+        )?;
+
+        prepared.map = map.then(&prepared.map);
+
+        for source in &mut prepared.run_sources {
+            *source = run_sources[*source];
+        }
+
+        Ok(prepared)
+    }
+
+    fn paragraph_key(
+        &self,
+        prepared: &PreparedBidiText,
+        font_size: Pixels,
+        inline: Option<&ParleyInlineLayoutParams<'_>>,
+        direction: ParagraphDirection,
+    ) -> ParagraphCacheKey {
+        ParagraphCacheKey {
+            font_generation: self.font_generation.load(Ordering::Acquire),
+            text: prepared.text.as_str().into(),
+            font_size,
+            base_font: inline.map(|inline| inline.base_font.clone()),
+            white_space: inline.map(|inline| inline.white_space),
+            direction: inline.map_or(ParagraphDirection::Auto, |_| direction),
+            runs: prepared.runs.iter().map(ParleyShapingRun::from).collect(),
+            inline_boxes: prepared.inline_boxes.clone(),
+            text_styles: prepared.text_styles.clone(),
+            line_height: inline.map(|inline| {
+                prepared
+                    .text_styles
+                    .last()
+                    .filter(|_style| prepared.map.source_to_backend.len() == 1)
+                    .map_or(inline.line_height, |style| style.line_height)
+            }),
+        }
+    }
+
+    fn build_inline_paragraph(
+        &self,
+        layout_context: &mut LayoutContext<usize>,
+        font_context: &mut FontContext,
+        key: &ParagraphCacheKey,
+        run_ranges: &[Range<usize>],
+        box_font_family: Option<&str>,
+    ) -> Result<ShapedParagraph> {
+        let root_mode = key.white_space.unwrap();
+
+        let inline_style = |font| {
+            let mut style = self.font_style(font)?;
+            (style.white_space_collapse, style.text_wrap_mode) = parley_whitespace(root_mode);
+
+            if let Some(family) = box_font_family {
+                style.font_family = FontFamilyName::Named(Cow::Borrowed(family)).into();
+            }
+
+            Ok::<_, anyhow::Error>(style)
+        };
+
+        let mut root = inline_style(key.base_font.as_ref().unwrap())?;
+        let line_height = key.line_height.unwrap();
+        self.apply_inline_metrics(&mut root, key.font_size, line_height);
+
+        let text = key.text.as_ref();
+
+        let mut mapping = needs_whitespace_mapping(root_mode, &key.text_styles, text)
+            .then(|| TextMapping::new(text.len()));
+
+        let mut builder = layout_context.tree_builder(font_context, 1., false, &root);
+        builder.set_line_break_override(Some(CHROMIUM_LINE_BREAK_OVERRIDE));
+        builder.set_base_direction(match key.direction {
+            ParagraphDirection::Auto => BaseDirection::Auto,
+            ParagraphDirection::LeftToRight => BaseDirection::Ltr,
+            ParagraphDirection::RightToLeft => BaseDirection::Rtl,
+        });
+
+        let mut run_styles = Vec::with_capacity(key.runs.len());
+
+        for (run_idx, run) in key.runs.iter().enumerate() {
+            let mut style = inline_style(&run.font)?;
+            style.brush = run_idx;
+            style.letter_spacing = run.letter_spacing.map_or(0., f32::from);
+            run_styles.push(style);
+        }
+
+        let mut boundaries = vec![0, text.len()];
+        boundaries.extend(run_ranges.iter().map(|range| range.end));
+
+        for style in &key.text_styles {
+            boundaries.extend([style.range.start, style.range.end]);
+        }
+
+        for inline_box in &key.inline_boxes {
+            boundaries.extend([inline_box.index, inline_box.index + '\u{fffc}'.len_utf8()]);
+        }
+
+        boundaries.sort_unstable();
+        boundaries.dedup();
+
+        let mut boxes = key.inline_boxes.iter().peekable();
+
+        let disjoint_styles = key
+            .text_styles
+            .windows(2)
+            .all(|pair| pair[0].range.end <= pair[1].range.start);
+
+        for &[start, end] in boundaries.array_windows() {
+            if let Some(inline_box) = boxes.next_if(|inline_box| inline_box.index == start) {
+                if let Some(parent) = &inline_box.parent_style {
+                    let mut style = inline_style(&parent.font)?;
+
+                    if let Some(mode) = parent.white_space {
+                        (style.white_space_collapse, style.text_wrap_mode) =
+                            parley_whitespace(mode);
+                    }
+
+                    self.apply_inline_metrics(&mut style, parent.font_size, parent.line_height);
+                    builder.push_style_span(style);
+                }
+
+                let before = builder.text().len();
+                builder.push_inline_box(parley_inline_box(inline_box));
+
+                if let Some(mapping) = &mut mapping {
+                    mapping.push_box(start..end, before, builder.text().len());
+                }
+
+                if inline_box.parent_style.is_some() {
+                    builder.pop_style_span();
+                }
+
+                continue;
+            }
+
+            let run_idx = run_ranges.partition_point(|range| range.end <= start);
+
+            let Some(style) = run_styles.get(run_idx) else {
+                push_inline_text(&mut builder, &mut mapping, text, start..end, root_mode);
+
+                continue;
+            };
+
+            let mut style = style.clone();
+
+            let metrics = if disjoint_styles {
+                let idx = key
+                    .text_styles
+                    .partition_point(|style| style.range.end <= start);
+
+                key.text_styles
+                    .get(idx)
+                    .filter(|style| style.range.contains(&start))
+            } else {
+                key.text_styles
+                    .iter()
+                    .rfind(|style| style.range.contains(&start))
+            };
+
+            let mode = metrics
+                .and_then(|style| style.white_space)
+                .unwrap_or(root_mode);
+            (style.white_space_collapse, style.text_wrap_mode) = parley_whitespace(mode);
+
+            self.apply_inline_metrics(
+                &mut style,
+                metrics.map_or(key.font_size, |style| style.font_size),
+                metrics.map_or(line_height, |style| style.line_height),
+            );
+
+            builder.push_style_span(style);
+            push_inline_text(&mut builder, &mut mapping, text, start..end, mode);
+            builder.pop_style_span();
+        }
+
+        let (layout, emitted) = builder.build();
+        let (map, wrapped_spaces) = mapping
+            .filter(|_| text != emitted)
+            .map(|mapping| {
+                let (map, wrapped_spaces) = mapping.finish();
+
+                (Some(map), wrapped_spaces)
+            })
+            .unwrap_or_default();
+
+        if map.is_none() {
+            debug_assert_eq!(text, emitted);
+        }
+
+        let text = if map.is_some() {
+            emitted.into()
+        } else {
+            key.text.clone()
+        };
+
+        Ok(ShapedParagraph {
+            layout,
+            text,
+            map,
+            wrapped_spaces,
+        })
+    }
+
     pub(super) fn parley_paragraph_layout(
         &self,
         params: ParleyLayoutParams<'_>,
     ) -> Result<ParleyLayoutResult> {
         let request = params.text;
-        let (inline_boxes, text_styles, line_height, inline_text_metrics, bidi_scopes) =
-            match params.inline.as_ref() {
-                Some(inline) => (
-                    inline.boxes,
-                    inline.text_styles,
-                    Some(inline.line_height),
-                    Some(inline.text_metrics),
-                    inline.bidi_scopes,
-                ),
-                None => (&[][..], &[][..], None, None, &[][..]),
-            };
+
+        let inline = params.inline.as_ref();
 
         let TextLayoutRequest {
             text,
@@ -105,55 +573,38 @@ impl ParleyTextSystem {
             runs,
             options,
         } = request;
+
         let TextLayoutOptions {
             wrap_width,
             line_clamp,
             text_align,
             alignment_width,
             direction,
-            unicode_bidi,
+            ..
         } = options;
+
         let wrap = (wrap_width.is_some() || line_clamp.is_some())
             .then_some((wrap_width.unwrap_or(Pixels::MAX), line_clamp));
+
         let source_text_len = text.len();
         let source_runs = runs;
-        let prepared = prepare_bidi_text(
-            text,
-            runs,
-            text_styles,
-            inline_boxes,
-            direction,
-            unicode_bidi,
-            bidi_scopes,
-        )?;
-        let text = prepared.text.as_str();
+
+        let prepared = if let Some(inline) = inline {
+            self.prepare_inline_text(request, inline)?
+        } else {
+            prepare_bidi_text(text, runs, &[], &[], options, &[], PreparedTextKind::Raw)?
+        };
+        let cache_key = self.paragraph_key(&prepared, font_size, inline, direction);
+        let paragraph_text = cache_key.text.clone();
+        let text = paragraph_text.as_ref();
         let runs = prepared.runs.as_slice();
-        let text_styles = prepared.text_styles.as_slice();
         let inline_boxes = prepared.inline_boxes.as_slice();
         let run_ranges = run_ranges(runs);
-        let line_height = if source_text_len == 0 {
-            text_styles
-                .last()
-                .map(|style| style.line_height)
-                .or(line_height)
-        } else {
-            line_height
-        };
-        let paragraph_text: Arc<str> = text.into();
-        let cache_key = ParagraphCacheKey {
-            font_generation: self.font_generation.load(Ordering::Acquire),
-            text: paragraph_text.clone(),
-            font_size,
-            runs: runs.iter().map(ParleyShapingRun::from).collect(),
-            inline_boxes: inline_boxes.to_vec(),
-            text_styles: text_styles.to_vec(),
-            line_height,
-        };
+
         let result_cache_key = ParagraphResultCacheKey {
             paragraph: cache_key.clone(),
             source_map: prepared.map.clone(),
             wrap,
-            inline_text_metrics,
             text_align,
             alignment_width,
         };
@@ -164,51 +615,11 @@ impl ParleyTextSystem {
             return Ok(result);
         }
 
-        let mut layout = if let Some(layout) = self.paragraph_cache.lock().get(&cache_key) {
-            layout
+        let cached_paragraph = self.paragraph_cache.lock().get(&cache_key);
+
+        let paragraph = if let Some(paragraph) = cached_paragraph {
+            paragraph
         } else {
-            let family_lists =
-                runs.iter()
-                    .map(|run| {
-                        self.font_families(&run.font)
-                            .chain(self.fallback_families.iter().map(|family| {
-                                FontFamilyName::Named(Cow::Borrowed(family.as_str()))
-                            }))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>();
-            let feature_lists = runs
-                .iter()
-                .map(|run| {
-                    let descriptor = &run.font;
-                    descriptor
-                        .features
-                        .tag_value_list()
-                        .iter()
-                        .map(|(tag, value)| {
-                            let tag = Tag::parse(tag)
-                                .with_context(|| format!("invalid OpenType feature tag '{tag}'"))?;
-                            let value = (*value).try_into().with_context(|| {
-                                format!("OpenType feature '{tag}' value is larger than u16")
-                            })?;
-
-                            Ok(FontFeature::new(tag, value))
-                        })
-                        .collect::<Result<Vec<_>>>()
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let inline_optical_settings = self.automatic_optical_sizing.then(|| {
-                text_styles
-                    .iter()
-                    .map(|style| {
-                        [ParleyFontVariation::new(
-                            Tag::new(b"opsz"),
-                            f32::from(style.font_size),
-                        )]
-                    })
-                    .collect::<Vec<_>>()
-            });
-
             let mut state = self.parley.lock();
             let ParleyState {
                 font_context,
@@ -217,20 +628,18 @@ impl ParleyTextSystem {
             } = &mut *state;
             let use_box_font = source_text_len == 0
                 && !inline_boxes.is_empty()
-                && !runs.first().is_some_and(|run| {
-                    resolve_face(font_context, &family_lists[0], &run.font)
+                && !inline.is_some_and(|inline| {
+                    let font = inline.base_font;
+                    let families = self.font_families(font).collect::<Vec<_>>();
+
+                    resolve_face(font_context, &families, font)
                         .is_some_and(|face| face.charmap().is_some())
                 });
 
             let registered_family = use_box_font
-                .then(|| {
-                    font_context
-                        .collection
-                        .family_names()
-                        .next()
-                        .map(str::to_owned)
-                })
-                .flatten();
+                .then(|| font_context.collection.family_names().next())
+                .flatten()
+                .map(str::to_owned);
 
             let (font_context, box_font_family) = if !use_box_font {
                 (font_context, None)
@@ -253,117 +662,74 @@ impl ParleyTextSystem {
                 (context, Some("GPUI Inline Objects".into()))
             };
 
-            let mut builder = layout_context.ranged_builder(font_context, text, 1.0, false);
-            builder.set_line_break_override(Some(CHROMIUM_LINE_BREAK_OVERRIDE));
-            builder.push_default(StyleProperty::FontSize(f32::from(font_size)));
+            let paragraph = if inline.is_some() {
+                self.build_inline_paragraph(
+                    layout_context,
+                    font_context,
+                    &cache_key,
+                    &run_ranges,
+                    box_font_family.as_deref(),
+                )?
+            } else {
+                let mut builder = layout_context.ranged_builder(font_context, text, 1., false);
+                builder.set_line_break_override(Some(CHROMIUM_LINE_BREAK_OVERRIDE));
+                builder.push_default(StyleProperty::FontSize(f32::from(font_size)));
 
-            let default_optical_settings = self.automatic_optical_sizing.then(|| {
-                [ParleyFontVariation::new(
-                    Tag::new(b"opsz"),
-                    f32::from(font_size),
-                )]
-            });
-            if let Some(settings) = &default_optical_settings {
-                builder.push_default(StyleProperty::FontVariations(settings.as_slice().into()));
-            }
+                if let Some(variation) = self.optical_size(font_size) {
+                    builder.push_default(FontVariations::from(&[variation]));
+                }
 
-            if let Some(line_height) = line_height {
-                builder.push_default(StyleProperty::LineHeight(LineHeight::Absolute(f32::from(
-                    line_height,
-                ))));
-            }
+                for (run_idx, run) in runs.iter().enumerate() {
+                    let range = run_ranges[run_idx].clone();
 
-            let mut push_style = |property, range| {
-                if source_text_len == 0 {
-                    builder.push_default(property);
-                } else {
-                    builder.push(property, range);
+                    if range.is_empty() && source_text_len != 0 {
+                        continue;
+                    }
+
+                    let style = self.font_style(&run.font)?;
+
+                    for property in [
+                        style.font_family.into(),
+                        style.font_weight.into(),
+                        style.font_width.into(),
+                        style.font_style.into(),
+                        style.font_features.into(),
+                        StyleProperty::Brush(run_idx),
+                        StyleProperty::LetterSpacing(run.letter_spacing.map_or(0., f32::from)),
+                    ] {
+                        if source_text_len == 0 {
+                            builder.push_default(property);
+                        } else {
+                            builder.push(property, range.clone());
+                        }
+                    }
+                }
+
+                ShapedParagraph {
+                    layout: builder.build(text),
+                    text: paragraph_text,
+                    map: None,
+                    wrapped_spaces: Vec::new(),
                 }
             };
 
-            for (run_index, run) in runs.iter().enumerate() {
-                let descriptor = &run.font;
-                let range = run_ranges[run_index].clone();
-                if range.is_empty() && source_text_len != 0 {
-                    continue;
-                }
+            let paragraph = Arc::new(paragraph);
 
-                for property in [
-                    StyleProperty::FontFamily(FontFamily::from(family_lists[run_index].as_slice())),
-                    StyleProperty::FontWeight(FontWeight::new(descriptor.weight.0)),
-                    StyleProperty::FontWidth(parley::FontWidth::from_percentage(
-                        descriptor.width.0,
-                    )),
-                    StyleProperty::FontStyle(match descriptor.style {
-                        gpui::FontStyle::Normal => FontStyle::Normal,
-                        gpui::FontStyle::Italic => FontStyle::Italic,
-                        gpui::FontStyle::Oblique => FontStyle::Oblique(None),
-                    }),
-                    StyleProperty::Brush(ParleyBrush {
-                        source_run: run_index,
-                    }),
-                ] {
-                    push_style(property, range.clone());
-                }
-
-                if !feature_lists[run_index].is_empty() {
-                    push_style(
-                        StyleProperty::FontFeatures(FontFeatures::from(
-                            feature_lists[run_index].as_slice(),
-                        )),
-                        range.clone(),
-                    );
-                }
-
-                if let Some(letter_spacing) = run.letter_spacing {
-                    push_style(
-                        StyleProperty::LetterSpacing(f32::from(letter_spacing)),
-                        range,
-                    );
-                }
-            }
-
-            for (style_idx, style) in text_styles.iter().enumerate() {
-                push_style(
-                    StyleProperty::FontSize(f32::from(style.font_size)),
-                    style.range.clone(),
-                );
-
-                if let Some(settings) = &inline_optical_settings {
-                    push_style(
-                        StyleProperty::FontVariations(settings[style_idx].as_slice().into()),
-                        style.range.clone(),
-                    );
-                }
-
-                push_style(
-                    StyleProperty::LineHeight(LineHeight::Absolute(f32::from(style.line_height))),
-                    style.range.clone(),
-                );
-            }
-
-            if let Some(family) = &box_font_family {
-                let family = FontFamilyName::Named(Cow::Borrowed(family));
-                builder.push_default(StyleProperty::FontFamily(family.into()));
-            }
-
-            for inline_box in inline_boxes {
-                builder.push_inline_box(InlineBox {
-                    id: inline_box.id,
-                    index: inline_box.index,
-                    width: f32::from(inline_box.size.width),
-                    height: f32::from(inline_box.size.height),
-                    baseline: None,
-                    vertical_align: Default::default(),
-                });
-            }
-
-            let layout = builder.build(text);
             self.paragraph_cache
                 .lock()
-                .insert(cache_key, layout.clone());
+                .insert(cache_key, paragraph.clone());
 
-            layout
+            paragraph
+        };
+
+        let mut layout = paragraph.layout.clone();
+        let paragraph_text = paragraph.text.clone();
+        let text = paragraph_text.as_ref();
+
+        let source_map = if let Some(map) = &paragraph.map {
+            prepared.map.then(map)
+        } else {
+            prepared.map
         };
 
         if !text.is_empty() {
@@ -435,8 +801,6 @@ impl ParleyTextSystem {
 
         let mut positioned_inline_boxes = Vec::new();
         let mut inline_lines = Vec::new();
-        let mut inline_line_metrics = Vec::new();
-        let mut inline_text_bounds = Vec::new();
 
         let mut width = px(0.0);
         let mut ascent = px(0.0);
@@ -445,22 +809,9 @@ impl ParleyTextSystem {
         for (line_index, line) in layout.lines().enumerate() {
             let fragment_start = paint_fragments.len();
             let metrics = *line.metrics();
-            let line_x =
-                empty_alignment.unwrap_or_else(|| px(metrics.inline_min_coord + metrics.offset));
-            let line_advance = if empty_alignment.is_some() {
-                Pixels::ZERO
-            } else {
-                px(metrics.advance)
-            };
-
-            let mut text_metrics = inline_text_metrics.unwrap_or_default();
-            let leading =
-                ((line_height.unwrap_or_default() - text_metrics.ascent - text_metrics.descent)
-                    / 2.)
-                    .max(Pixels::ZERO);
-
-            let mut text_top = -text_metrics.ascent - leading;
-            let mut text_bottom = text_metrics.descent + leading;
+            let inline_line = inline_visual_line(&metrics, empty_alignment);
+            let line_x = inline_line.origin.x;
+            let line_advance = inline_line.size.width;
 
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
@@ -483,30 +834,6 @@ impl ParleyTextSystem {
                 let run = glyph_run.run();
                 let baseline = glyph_run.baseline();
                 let run_metrics = glyph_run.run().font_metrics();
-
-                // Resolve leading from the input ranges. Parley 0.11 can report the
-                // following style's line height in a shaped run's cached metrics.
-                let range = run.text_range();
-                let first_style =
-                    text_styles.partition_point(|style| style.range.end <= range.start);
-                let run_line_height = text_styles[first_style..]
-                    .iter()
-                    .take_while(|style| style.range.start < range.end)
-                    .map(|style| f32::from(style.line_height))
-                    .reduce(f32::max)
-                    .unwrap_or_else(|| {
-                        line_height.map(f32::from).unwrap_or(
-                            run_metrics.ascent + run_metrics.descent + run_metrics.leading,
-                        )
-                    });
-
-                let half_leading =
-                    ((run_line_height - run_metrics.ascent - run_metrics.descent) / 2.).max(0.);
-
-                text_metrics.ascent = text_metrics.ascent.max(px(run_metrics.ascent));
-                text_metrics.descent = text_metrics.descent.max(px(run_metrics.descent));
-                text_top = text_top.min(px(-run_metrics.ascent - half_leading));
-                text_bottom = text_bottom.max(px(run_metrics.descent + half_leading));
 
                 // Bidi preparation can add direction markers to an empty source string.
                 if source_text_len == 0 {
@@ -542,7 +869,10 @@ impl ParleyTextSystem {
                             let id = GlyphId(glyph.id);
                             ShapedGlyph {
                                 id,
-                                position: point(px(glyph.x) - line_x, px(glyph.y - baseline)),
+                                position: point(
+                                    px(glyph.x) - line_x,
+                                    px(glyph.y - metrics.baseline),
+                                ),
                                 is_emoji: color_glyphs
                                     .available_kinds(id)
                                     .any(|kind| self.color_glyph_formats.contains(&kind)),
@@ -552,9 +882,14 @@ impl ParleyTextSystem {
                 };
 
                 let start = px(glyph_run.offset()) - line_x;
-                let source_run = glyph_run.style().brush.source_run;
+                let source_run = glyph_run.style().brush;
 
                 paint_fragments.push(PaintFragment {
+                    baseline_offset: px(baseline - metrics.baseline),
+                    background_range: inline.is_some().then(|| {
+                        px(baseline - metrics.baseline - run_metrics.ascent)
+                            ..px(baseline - metrics.baseline + run_metrics.descent)
+                    }),
                     source_run,
                     font_id,
                     font_size: px(run.font_size()),
@@ -570,7 +905,7 @@ impl ParleyTextSystem {
             }
 
             let parley_text_range = line.text_range();
-            let text_range = prepared.map.source_range(
+            let text_range = source_map.source_range(
                 parley_text_range.start.min(text.len())..parley_text_range.end.min(text.len()),
             );
 
@@ -582,17 +917,7 @@ impl ParleyTextSystem {
                 direction: paragraph_direction,
             });
 
-            inline_lines.push(InlineVisualLine {
-                origin: point(line_x, px(metrics.block_min_coord)),
-                size: size(
-                    line_advance,
-                    px(metrics.block_max_coord - metrics.block_min_coord),
-                ),
-                baseline: px(metrics.baseline - metrics.block_min_coord),
-            });
-
-            inline_line_metrics.push(text_metrics);
-            inline_text_bounds.push((text_top, text_bottom));
+            inline_lines.push(inline_line);
 
             width = width.max(line_advance);
 
@@ -614,23 +939,15 @@ impl ParleyTextSystem {
             size.width = Pixels::ZERO;
         }
 
-        if let (Some(text_metrics), Some(line_height)) = (inline_text_metrics, line_height) {
-            align_inline_boxes(
-                &mut inline_lines,
-                &mut positioned_inline_boxes,
-                &mut size,
-                inline_boxes,
-                &inline_line_metrics,
-                &inline_text_bounds,
-                text_metrics,
-                line_height,
-            );
-        }
-
         let platform_layout: Arc<dyn PlatformTextLayout> = Arc::new(SourceMappedLayout::new(
             source_text_len,
-            prepared.map,
-            ParleyLayout::new(layout, paragraph_text, inline_lines.clone()),
+            source_map,
+            ParleyLayout::new(
+                layout,
+                paragraph_text,
+                inline_lines.clone(),
+                inline.is_some(),
+            ),
         ));
         let line_layout = LineLayout {
             font_size,

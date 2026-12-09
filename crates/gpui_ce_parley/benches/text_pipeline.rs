@@ -1,7 +1,7 @@
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use gpui::{
-    FontFallbacks, PlatformTextSystem, TestTextSystem, TextAlign, TextLayoutOptions,
-    TextLayoutRequest, TextRun, font, px,
+    FontFallbacks, InlineLayoutRequest, ParagraphDirection, PlatformTextSystem, TestTextSystem,
+    TextAlign, TextLayoutOptions, TextLayoutRequest, TextRun, UnicodeBidi, WhiteSpace, font, px,
 };
 use gpui_ce_parley::ParleyTextSystem;
 use gpui_fonts::{IBM_PLEX, LILEX, SOURCE_SERIF};
@@ -106,5 +106,57 @@ fn bench_text_pipeline(criterion: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_text_pipeline);
+fn bench_inline_whitespace(criterion: &mut Criterion) {
+    let (system, base_run) = text_system();
+    let text = "   café\t    العربية   beta  ".repeat(32);
+    let runs = [TextRun {
+        len: text.len(),
+        ..base_run
+    }];
+    let mut group = criterion.benchmark_group("parley_inline_whitespace");
+
+    for (case, white_space, unicode_bidi) in [
+        ("preserve", WhiteSpace::PreWrap, UnicodeBidi::Normal),
+        ("collapse", WhiteSpace::Normal, UnicodeBidi::Normal),
+        (
+            "collapse_with_bidi",
+            WhiteSpace::Normal,
+            UnicodeBidi::Isolate,
+        ),
+    ] {
+        let request = InlineLayoutRequest {
+            text: &text,
+            runs: &runs,
+            text_styles: &[],
+            boxes: &[],
+            base_font: &runs[0].font,
+            font_size: px(16.),
+            line_height: px(24.),
+            white_space,
+            options: TextLayoutOptions {
+                wrap_width: Some(px(480.)),
+                direction: ParagraphDirection::LeftToRight,
+                unicode_bidi,
+                ..Default::default()
+            },
+            bidi_scopes: &[],
+        };
+
+        group.bench_function(format!("{case}_warm"), |bencher| {
+            bencher.iter(|| system.layout_inline(request));
+        });
+
+        group.bench_function(format!("{case}_cold"), |bencher| {
+            bencher.iter_batched(
+                || text_system().0,
+                |system| system.layout_inline(request),
+                BatchSize::SmallInput,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+criterion_group!(benches, bench_text_pipeline, bench_inline_whitespace);
 criterion_main!(benches);

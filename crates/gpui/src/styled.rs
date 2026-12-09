@@ -352,20 +352,34 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Sets the whitespace of this element's text to `normal`, so text wraps at the available width.
-    ///
-    /// [Docs](https://tailwindcss.com/docs/whitespace#normal)
-    fn whitespace_normal(mut self) -> Self {
-        self.text_style().white_space = Some(WhiteSpace::Normal);
-        self
+    /// Collapses whitespace and wraps at the available width.
+    fn whitespace_normal(self) -> Self {
+        self.whitespace(WhiteSpace::Normal)
     }
 
-    /// Disables wrapping at the available width. Explicit line breaks still start new lines.
-    ///
-    /// [Docs](https://tailwindcss.com/docs/whitespace#nowrap)
-    fn whitespace_nowrap(mut self) -> Self {
-        self.text_style().white_space = Some(WhiteSpace::Nowrap);
-        self
+    /// Collapses whitespace and disables soft wrapping.
+    fn whitespace_nowrap(self) -> Self {
+        self.whitespace(WhiteSpace::Nowrap)
+    }
+
+    /// Preserves whitespace and disables soft wrapping.
+    fn whitespace_pre(self) -> Self {
+        self.whitespace(WhiteSpace::Pre)
+    }
+
+    /// Preserves whitespace and allows soft wrapping.
+    fn whitespace_pre_wrap(self) -> Self {
+        self.whitespace(WhiteSpace::PreWrap)
+    }
+
+    /// Collapses spaces and tabs, but keeps explicit line breaks.
+    fn whitespace_pre_line(self) -> Self {
+        self.whitespace(WhiteSpace::PreLine)
+    }
+
+    /// Preserves whitespace and allows wrapping after each space or tab.
+    fn whitespace_break_spaces(self) -> Self {
+        self.whitespace(WhiteSpace::BreakSpaces)
     }
 
     /// Truncates overflowing text with an ellipsis (…) at the end.

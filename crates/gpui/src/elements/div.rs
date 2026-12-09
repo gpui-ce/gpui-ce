@@ -65,7 +65,7 @@ use super::ImageCacheProvider;
 
 mod inline;
 pub(crate) use inline::InlineContent;
-use inline::{InlineDivFrameState, is_in_flow_inline_container};
+use inline::{InlineDivFrameState, is_in_flow_inline_container, resolve_box_style};
 #[cfg(feature = "stacker")]
 type StackSafe<T> = stacksafe::StackSafe<T>;
 #[cfg(not(feature = "stacker"))]
@@ -2834,6 +2834,7 @@ impl Element for Div {
                                 layout_id,
                                 InlineContent::Container {
                                     children: child_layout_ids.clone(),
+                                    box_style: resolve_box_style(&window.text_style(), window),
                                 },
                             );
                         }

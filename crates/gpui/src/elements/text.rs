@@ -6,6 +6,7 @@ use crate::{
     TextOverflow, TextRangeExt, TextRun, TextStyle, TextTransform, TooltipId, UnicodeBidi,
     WhiteSpace, Window, px, register_tooltip_mouse_handlers, set_tooltip_on_window,
 };
+use crate::{InlineLayout, InlineLayoutRequest, WindowTextSystem};
 use anyhow::Context as _;
 use gpui_util::ResultExt;
 use smallvec::SmallVec;
@@ -710,6 +711,7 @@ struct TextLayoutInner {
     line_height: Pixels,
     truncate_width: Option<Pixels>,
     options: TextLayoutOptions,
+    white_space: WhiteSpace,
     size: Size<Pixels>,
     bounds: Option<Bounds<Pixels>>,
 }
@@ -890,17 +892,17 @@ impl TextLayoutTruncation {
 impl TextLayout {
     /// Returns the width that text wraps at, or `None` when it doesn't wrap.
     ///
-    /// With [`WhiteSpace::Normal`], this delegates to [`Self::evaluate_alignment_width`].
-    /// With [`WhiteSpace::Nowrap`], this returns `None`.
+    /// Modes that allow soft wrapping use [`Self::evaluate_alignment_width`].
     pub fn evaluate_wrap_width(
         white_space: &WhiteSpace,
         known_dimensions: Size<Option<Pixels>>,
         available_space: Size<crate::AvailableSpace>,
     ) -> Option<Pixels> {
-        match white_space {
-            WhiteSpace::Nowrap => None,
-            WhiteSpace::Normal => Self::evaluate_alignment_width(known_dimensions, available_space),
+        if !white_space.wraps() {
+            return None;
         }
+
+        Self::evaluate_alignment_width(known_dimensions, available_space)
     }
 
     /// Returns the width that text aligns within, from the known or available width.
@@ -954,10 +956,7 @@ impl TextLayout {
             _ => resolved_direction.into(),
         };
         let options = TextLayoutOptions {
-            wrap_width: match text_style.white_space {
-                WhiteSpace::Normal => alignment_width,
-                WhiteSpace::Nowrap => None,
-            },
+            wrap_width: alignment_width,
             line_clamp: text_style.line_clamp,
             alignment_width,
             text_align: text_style.text_align,
@@ -1035,6 +1034,7 @@ impl TextLayout {
             runs: runs.clone(),
             font_size,
             line_height,
+            white_space: text_style.white_space,
         };
 
         let layout_id = window.request_measured_layout(Default::default(), {
@@ -1042,13 +1042,17 @@ impl TextLayout {
 
             move |known_dimensions, available_space, window, cx| {
                 let unicode_bidi = window.resolved_unicode_bidi();
-                let (options, truncation) = Self::layout_options(
+                let (mut options, truncation) = Self::layout_options(
                     &text_style,
                     known_dimensions,
                     available_space,
                     window.resolved_direction(),
                     unicode_bidi,
                 );
+                if !text_style.white_space.wraps() {
+                    options.wrap_width = None;
+                }
+
                 let truncate_width = truncation.width;
 
                 // Only use cached layout if:
@@ -1062,6 +1066,7 @@ impl TextLayout {
                     && truncate_width.is_none()
                     && text_layout.truncate_width.is_none()
                     && text_layout.options == options
+                    && text_layout.white_space == text_style.white_space
                 {
                     return text_layout.size;
                 }
@@ -1103,6 +1108,7 @@ impl TextLayout {
                         line_height,
                         truncate_width,
                         options,
+                        white_space: text_style.white_space,
                         size,
                         bounds: None,
                     });
@@ -1288,7 +1294,7 @@ impl TextLayout {
         self.measured().len
     }
 
-    /// Returns the text that was shaped, as a `String`.
+    /// Returns the text after any [`TextTransform`] and truncation.
     ///
     /// This is the text after any [`TextTransform`] and truncation. A truncated
     /// text includes the affix, such as an ellipsis. It returns an empty string if
@@ -1483,11 +1489,7 @@ fn truncate_to_shaped_layout<'a>(
     (candidate.text, Cow::Owned(candidate.runs))
 }
 
-pub(crate) fn text_layout_fits(
-    layout: &LineLayout,
-    width: Pixels,
-    max_lines: Option<usize>,
-) -> bool {
+fn text_layout_fits(layout: &LineLayout, width: Pixels, max_lines: Option<usize>) -> bool {
     max_lines.is_none_or(|count| layout.platform_layout.line_count() <= count.max(1))
         && layout.platform_layout.size().width <= width + px(0.01)
 }
@@ -1617,9 +1619,57 @@ impl<Boundaries: DoubleEndedIterator<Item = usize> + Clone> BoundaryWindow<Bound
     }
 }
 
+pub(crate) fn measure_inline_text<Display>(
+    mut request: InlineLayoutRequest<'_>,
+    truncation: &TextLayoutTruncation,
+    text_system: &WindowTextSystem,
+    mut layout_candidate: impl FnMut(
+        &TruncationCandidate,
+        InlineLayoutRequest<'_>,
+    ) -> (Display, Arc<InlineLayout>),
+) -> (Option<Display>, Arc<InlineLayout>) {
+    // Inline boxes stay in the layout because truncation also affects painting and hit testing.
+    let width = truncation.width.filter(|_width| request.boxes.is_empty());
+    let max_lines = request.options.line_clamp;
+
+    if width.is_some() {
+        request.options.line_clamp = None;
+    }
+
+    let layout = text_system.layout_inline(request);
+
+    let Some(width) = width.filter(|width| !text_layout_fits(&layout.layout, *width, max_lines))
+    else {
+        return (None, layout);
+    };
+
+    let boundaries = request
+        .text
+        .grapheme_indices(true)
+        .map(|(idx, _grapheme)| idx)
+        .chain([request.text.len()]);
+
+    let (_candidate, (display, layout)) = truncate_with_measured_candidates(
+        request.text,
+        boundaries,
+        None,
+        &truncation.affix,
+        request.runs,
+        truncation.source,
+        |candidate| {
+            let (display, layout) = layout_candidate(candidate, request);
+            let fits = text_layout_fits(&layout.layout, width, max_lines);
+
+            ((display, layout), fits)
+        },
+    );
+
+    (Some(display), layout)
+}
+
 /// Binary-searches the retained grapheme count and returns the best fitting candidate
 /// measured, with its layout. If the search finds no fit, it returns the marker-only candidate.
-pub(crate) fn truncate_with_measured_candidates<Layout>(
+fn truncate_with_measured_candidates<Layout>(
     text: &str,
     boundaries: impl DoubleEndedIterator<Item = usize> + Clone,
     initial_keep: Option<usize>,

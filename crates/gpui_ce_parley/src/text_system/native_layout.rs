@@ -1,10 +1,12 @@
-use crate::text_system::ParleyBrush;
+use anyhow::Result;
 use gpui::{
     Bounds, CaretAffinity, CaretMovement, CaretPosition, InlineRangeGeometry, InlineVisualLine,
-    Pixels, PlatformTextLayout, Point, Size, TextBoundary as Boundary, TextDirection as Direction,
-    TextMovement, TextSelectionKind, VisualDirection, point, px, size,
+    Pixels, Point, Size, TextBoundary as Boundary, TextDirection as Direction, TextMovement,
+    TextSelectionKind, VisualDirection, point, px, size,
 };
-use parley::{Affinity, Cluster, Cursor, Layout, Line, PositionedLayoutItem, Selection};
+use parley::{
+    Affinity, BoundingBox, Cluster, Cursor, Layout, Line, PositionedLayoutItem, Selection,
+};
 
 use std::{
     collections::{HashMap, HashSet},
@@ -14,11 +16,21 @@ use std::{
 
 use unicode_segmentation::UnicodeSegmentation as _;
 
+pub(super) fn fixed_line_index(y: Pixels, line_height: Pixels) -> usize {
+    if line_height > Pixels::ZERO && y >= Pixels::ZERO {
+        (y / line_height) as usize
+    } else {
+        0
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct ParleyLayout {
-    layout: Layout<ParleyBrush>,
+    pub(super) native_geometry: bool,
+    pub(super) layout: Layout<usize>,
     inline_lines: Vec<InlineVisualLine>,
-    text: Arc<str>,
+    // Cluster and caret caches use backend text indices, including synthetic bidi controls.
+    pub(super) text: Arc<str>,
     min_content_width: OnceLock<Pixels>,
     caret_stops: OnceLock<ParleyCaretStops>,
     graphemes: OnceLock<Vec<std::ops::Range<usize>>>,
@@ -59,47 +71,22 @@ struct ParleyCaretStops {
     indices: HashMap<CaretPosition, usize>,
 }
 
+#[derive(Clone, Debug)]
 struct ParleyClusterGeometry {
     text_range: Range<usize>,
     bounds: Bounds<Pixels>,
     line_index: usize,
 }
 
-fn visit_line_clusters(
-    line: Line<'_, ParleyBrush>,
-    mut visit: impl FnMut(Cluster<'_, ParleyBrush>, Range<f32>),
-) {
-    let mut previous_run_index = None;
-
-    for item in line.items() {
-        let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
-            continue;
-        };
-
-        let run = glyph_run.run();
-
-        if previous_run_index == Some(run.index()) {
-            continue;
-        }
-
-        previous_run_index = Some(run.index());
-        let mut inline = glyph_run.offset();
-
-        for cluster in run.visual_clusters() {
-            let advance = inline..inline + cluster.advance();
-            inline = advance.end;
-            visit(cluster, advance);
-        }
-    }
-}
-
 impl ParleyLayout {
     pub(super) fn new(
-        layout: Layout<ParleyBrush>,
+        layout: Layout<usize>,
         text: Arc<str>,
         inline_lines: Vec<InlineVisualLine>,
+        native_geometry: bool,
     ) -> Self {
         Self {
+            native_geometry,
             layout,
             inline_lines,
             text,
@@ -120,6 +107,7 @@ impl ParleyLayout {
 
     fn caret_position(cursor: Cursor) -> CaretPosition {
         let gpui_affinity = cursor.affinity().into_affinity();
+
         CaretPosition {
             index: cursor.index(),
             affinity: gpui_affinity,
@@ -128,51 +116,95 @@ impl ParleyLayout {
 
     fn cursor(&self, caret: CaretPosition) -> Cursor {
         let parley_affinity = caret.affinity.into_affinity();
+
         Cursor::from_byte_index(&self.layout, caret.index, parley_affinity)
     }
 
-    fn cursor_position(layout: &Layout<ParleyBrush>, cursor: Cursor) -> (f64, f64) {
+    fn cursor_position(layout: &Layout<usize>, cursor: Cursor) -> (f64, f64) {
         let geometry = cursor.geometry(layout, 0.0);
+
         (geometry.y0, geometry.x0)
     }
 
+    fn visit_line_clusters(
+        line: Line<'_, usize>,
+        mut visit: impl FnMut(Cluster<'_, usize>, Range<f32>, Range<f32>),
+    ) {
+        let mut previous_run = None;
+
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                continue;
+            };
+
+            let run = glyph_run.run();
+
+            if previous_run == Some(run.index()) {
+                continue;
+            }
+
+            previous_run = Some(run.index());
+            let metrics = run.font_metrics();
+            let mut inline = glyph_run.offset();
+            let mut clusters = run.visual_clusters();
+            let mut atom_has_glyphs = false;
+            let mut at_atom_start = true;
+
+            // GPUI requests baseline alignment for all text, so paint fragments share a baseline.
+            let vertical =
+                glyph_run.baseline() - metrics.ascent..glyph_run.baseline() + metrics.descent;
+
+            while let Some(cluster) = clusters.next() {
+                if (run.is_rtl() && at_atom_start)
+                    || (!run.is_rtl() && !cluster.is_ligature_continuation())
+                {
+                    let first = if cluster.is_ligature_continuation() {
+                        clusters
+                            .clone()
+                            .find(|cluster| !cluster.is_ligature_continuation())
+                            .expect("Native runs contain complete ligatures")
+                    } else {
+                        cluster
+                    };
+
+                    atom_has_glyphs = first.glyphs().next().is_some();
+                }
+
+                at_atom_start = !cluster.is_ligature_continuation();
+
+                if atom_has_glyphs {
+                    let advance = inline..inline + cluster.advance();
+                    inline = advance.end;
+                    visit(cluster, advance, vertical.clone());
+                }
+            }
+        }
+    }
+
     fn collect_caret_stops(
-        layout: &Layout<ParleyBrush>,
+        layout: &Layout<usize>,
         text_len: usize,
         graphemes: &[std::ops::Range<usize>],
     ) -> ParleyCaretStops {
         let mut stops = Vec::with_capacity((graphemes.len() + 2) * 2);
         let mut indices = HashMap::with_capacity((graphemes.len() + 2) * 2);
+
         let grapheme_boundaries = std::iter::once(0)
             .chain(graphemes.iter().map(|range| range.end))
             .collect::<HashSet<_>>();
 
         for line in layout.lines() {
             let block = f64::from(line.metrics().block_min_coord);
-            visit_line_clusters(line, |cluster, advance| {
+
+            Self::visit_line_clusters(line, |cluster, advance, _vertical| {
                 let range = cluster.text_range();
+                let start = CaretPosition::attached_to_next_cluster(range.start);
+                let end = CaretPosition::attached_to_previous_cluster(range.end);
+
                 let (left, right) = if cluster.is_rtl() {
-                    (
-                        CaretPosition {
-                            index: range.end,
-                            affinity: CaretAffinity::Upstream,
-                        },
-                        CaretPosition {
-                            index: range.start,
-                            affinity: CaretAffinity::Downstream,
-                        },
-                    )
+                    (end, start)
                 } else {
-                    (
-                        CaretPosition {
-                            index: range.start,
-                            affinity: CaretAffinity::Downstream,
-                        },
-                        CaretPosition {
-                            index: range.end,
-                            affinity: CaretAffinity::Upstream,
-                        },
-                    )
+                    (start, end)
                 };
 
                 for (caret, inline) in [(left, advance.start), (right, advance.end)] {
@@ -192,6 +224,7 @@ impl ParleyLayout {
         if stops.is_empty() {
             let cursor = Cursor::from_byte_index(layout, text_len, Affinity::Upstream);
             let (block, inline) = Self::cursor_position(layout, cursor);
+
             Self::push_caret_stop(
                 &mut stops,
                 &mut indices,
@@ -220,6 +253,7 @@ impl ParleyLayout {
         }
 
         indices.insert(caret, stops.len());
+
         stops.push(ParleyCaretStop {
             caret,
             block,
@@ -237,11 +271,13 @@ impl ParleyLayout {
         let stops = self.caret_stops.get_or_init(|| {
             Self::collect_caret_stops(&self.layout, self.text.len(), self.graphemes())
         });
+
         if let Some(idx) = stops.indices.get(&caret).copied() {
             return Some(idx);
         }
 
         let cursor = self.cursor(caret);
+
         if let Some(idx) = stops.indices.get(&Self::caret_position(cursor)).copied() {
             return Some(idx);
         }
@@ -256,6 +292,7 @@ impl ParleyLayout {
 
         search.ok().or_else(|| {
             let insertion_idx = search.unwrap_err();
+
             [insertion_idx.checked_sub(1), Some(insertion_idx)]
                 .into_iter()
                 .flatten()
@@ -295,33 +332,67 @@ impl ParleyLayout {
             .unwrap_or_else(|| self.layout.height())
     }
 
-    fn line_index_from_point(point: Point<Pixels>, line_height: Pixels) -> usize {
-        if line_height > Pixels::ZERO && point.y >= Pixels::ZERO {
-            (point.y / line_height) as usize
+    fn native_point(&self, position: Point<Pixels>, line_height: Pixels) -> (f32, f32) {
+        let y = if self.native_geometry {
+            position.y.into()
         } else {
-            0
-        }
+            self.native_y_for_line(fixed_line_index(position.y, line_height))
+        };
+
+        (position.x.into(), y)
     }
 
-    fn line_index_at_block(&self, block: f32) -> usize {
+    pub(super) fn line_index_at_block(&self, block: f32) -> usize {
+        if block < 0. {
+            return 0;
+        }
+
+        let line_idx = self
+            .inline_lines
+            .partition_point(|line| f32::from(line.origin.y) <= block)
+            .saturating_sub(1);
+
         self.layout
-            .lines()
-            .position(|line| {
+            .get(line_idx)
+            .filter(|line| {
                 let metrics = line.metrics();
 
                 block >= metrics.block_min_coord && block < metrics.block_max_coord
             })
+            .map(|_line| line_idx)
             .unwrap_or_else(|| self.layout.len().saturating_sub(1))
+    }
+
+    fn line_index_for_geometry(&self, geometry: BoundingBox) -> usize {
+        // The cursor's top edge can sit on the previous line's block range, so use its midpoint.
+        self.line_index_at_block(((geometry.y0 + geometry.y1) / 2.) as f32)
+    }
+
+    fn geometry_bounds(
+        &self,
+        geometry: BoundingBox,
+        line_idx: Option<usize>,
+        line_height: Pixels,
+    ) -> Bounds<Pixels> {
+        let (top, bottom) = if self.native_geometry {
+            (px(geometry.y0 as f32), px(geometry.y1 as f32))
+        } else {
+            let line_idx = line_idx.unwrap_or_else(|| self.line_index_for_geometry(geometry));
+
+            (line_height * line_idx, line_height * (line_idx + 1))
+        };
+
+        Bounds::from_corners(
+            point(px(geometry.x0 as f32), top),
+            point(px(geometry.x1 as f32), bottom),
+        )
     }
 
     fn inline_cluster_geometry(&self) -> Vec<ParleyClusterGeometry> {
         let mut geometries = Vec::new();
 
         for (line_index, line) in self.layout.lines().enumerate() {
-            let Some(inline_line) = self.inline_lines.get(line_index).copied() else {
-                continue;
-            };
-            visit_line_clusters(line, |cluster, advance| {
+            Self::visit_line_clusters(line, |cluster, advance, vertical| {
                 let left = px(advance.start);
                 let right = px(advance.end);
 
@@ -329,8 +400,8 @@ impl ParleyLayout {
                     geometries.push(ParleyClusterGeometry {
                         text_range: cluster.text_range(),
                         bounds: Bounds::new(
-                            point(left, inline_line.origin.y),
-                            size(right - left, inline_line.size.height),
+                            point(left, px(vertical.start)),
+                            size(right - left, px(vertical.end - vertical.start)),
                         ),
                         line_index,
                     });
@@ -361,18 +432,79 @@ impl ParleyLayout {
             visual_line_index: geometry.line_index,
         });
     }
-}
 
-impl PlatformTextLayout for ParleyLayout {
-    fn len(&self) -> usize {
+    pub(super) fn logical_cluster(
+        &self,
+        caret: CaretPosition,
+        before: bool,
+    ) -> Option<Range<usize>> {
+        if self.native_geometry {
+            let cursor = self.cursor(caret);
+
+            let cluster = if before {
+                cursor.upstream_cluster(&self.layout)
+            } else {
+                cursor.downstream_cluster(&self.layout)
+            };
+
+            return Some(cluster?.text_range());
+        }
+
+        let mut graphemes = self.graphemes().iter();
+
+        let range = if before {
+            graphemes.rfind(|range| range.start < caret.index)
+        } else {
+            graphemes.find(|range| range.end > caret.index)
+        };
+
+        range.cloned()
+    }
+
+    fn point_hits_line(&self, pixel_point: Point<Pixels>, line_height: Pixels) -> bool {
+        let within_height = if self.native_geometry {
+            pixel_point.y < px(self.layout.height())
+        } else {
+            line_height > Pixels::ZERO
+        };
+
+        if !(pixel_point.y >= Pixels::ZERO && within_height) || self.text.is_empty() {
+            return false;
+        }
+
+        let line_idx = if self.native_geometry {
+            self.line_index_at_block(pixel_point.y.into())
+        } else {
+            fixed_line_index(pixel_point.y, line_height)
+        };
+
+        let Some(line) = self.layout.get(line_idx) else {
+            return false;
+        };
+
+        let metrics = line.metrics();
+        let left = metrics.inline_min_coord + metrics.offset;
+
+        (left..left + metrics.advance).contains(&f32::from(pixel_point.x))
+    }
+
+    pub(super) fn visual_line_index(&self, caret: CaretPosition) -> usize {
+        self.line_index_for_geometry(self.cursor(caret).geometry(&self.layout, 0.))
+    }
+
+    pub(super) fn native_lines(&self) -> Option<&[InlineVisualLine]> {
+        self.native_geometry.then_some(self.inline_lines.as_slice())
+    }
+
+    pub(super) fn len(&self) -> usize {
         self.text.len()
     }
 
-    fn line_count(&self) -> usize {
+    pub(super) fn line_count(&self) -> usize {
         self.layout.len()
     }
 
-    fn size(&self) -> Size<Pixels> {
+    pub(super) fn size(&self) -> Size<Pixels> {
         let width = if self.text.is_empty() && self.layout.inline_boxes().len() == 0 {
             Pixels::ZERO
         } else {
@@ -382,95 +514,76 @@ impl PlatformTextLayout for ParleyLayout {
         size(width, px(self.layout.height()))
     }
 
-    fn min_content_width(&self) -> Pixels {
+    pub(super) fn min_content_width(&self) -> Pixels {
         *self
             .min_content_width
             .get_or_init(|| px(self.layout.calculate_content_widths().min))
     }
 
-    fn byte_index_from_pixel_point(
+    pub(super) fn byte_index_from_pixel_point(
         &self,
-        pixel_point: gpui::Point<Pixels>,
+        pixel_point: Point<Pixels>,
         line_height: Pixels,
-    ) -> std::result::Result<usize, usize> {
-        let closest = self
-            .caret_from_pixel_point(pixel_point, line_height)
-            .map_err(|caret| caret.index)?
-            .index;
+    ) -> Result<usize, usize> {
+        let (x, y) = self.native_point(pixel_point, line_height);
 
-        Cluster::from_point(
-            &self.layout,
-            pixel_point.x.into(),
-            self.native_y_for_line(Self::line_index_from_point(pixel_point, line_height)),
-        )
-        .map(|(cluster, _)| cluster.text_range().start)
-        .ok_or(closest)
-    }
-
-    fn caret_from_pixel_point(
-        &self,
-        pixel_point: gpui::Point<Pixels>,
-        line_height: Pixels,
-    ) -> std::result::Result<CaretPosition, CaretPosition> {
-        let line_index = Self::line_index_from_point(pixel_point, line_height);
-
-        let caret = Self::caret_position(Cursor::from_point(
-            &self.layout,
-            pixel_point.x.into(),
-            self.native_y_for_line(line_index),
-        ));
-
-        if self.text.is_empty() {
-            return Err(caret);
+        if self.point_hits_line(pixel_point, line_height)
+            && let Some((cluster, _side)) = Cluster::from_point(&self.layout, x, y)
+        {
+            return Ok(cluster.text_range().start);
         }
 
-        let Some(line) = self.layout.get(line_index) else {
-            return Err(caret);
-        };
+        Err(Cursor::from_point(&self.layout, x, y).index())
+    }
 
-        let metrics = line.metrics();
-        let left = metrics.inline_min_coord + metrics.offset;
-        let right = left + metrics.advance;
+    pub(super) fn caret_from_pixel_point(
+        &self,
+        pixel_point: Point<Pixels>,
+        line_height: Pixels,
+    ) -> Result<CaretPosition, CaretPosition> {
+        let (x, y) = self.native_point(pixel_point, line_height);
+        let caret = Self::caret_position(Cursor::from_point(&self.layout, x, y));
 
-        if pixel_point.y >= Pixels::ZERO
-            && line_height > Pixels::ZERO
-            && f32::from(pixel_point.x) >= left
-            && f32::from(pixel_point.x) < right
-        {
+        if self.point_hits_line(pixel_point, line_height) {
             Ok(caret)
         } else {
             Err(caret)
         }
     }
 
-    fn caret_bounds(&self, caret: CaretPosition, line_height: Pixels) -> Option<Bounds<Pixels>> {
-        if caret.index > self.len() {
+    pub(super) fn caret_bounds(
+        &self,
+        caret: CaretPosition,
+        line_height: Pixels,
+    ) -> Option<Bounds<Pixels>> {
+        if caret.index > self.text.len() {
             return None;
         }
 
-        if self.text.is_empty() && self.layout.inline_boxes().len() == 0 {
+        let empty = self.text.is_empty() && self.layout.inline_boxes().len() == 0;
+
+        if empty && !self.native_geometry {
             return Some(Bounds::new(
                 point(self.inline_lines[0].origin.x, Pixels::ZERO),
                 size(Pixels::ZERO, line_height),
             ));
         }
 
-        let cursor = self.cursor(caret);
-        let geometry = cursor.geometry(&self.layout, 0.0);
-        // The cursor's top edge can sit on the previous line's block range, so use its midpoint.
-        let line_index = self.line_index_at_block(((geometry.y0 + geometry.y1) / 2.) as f32);
+        let mut geometry = self.cursor(caret).geometry(&self.layout, 0.);
 
-        Some(Bounds::from_corners(
-            point(px(geometry.x0 as f32), line_height * line_index),
-            point(px(geometry.x1 as f32), line_height * (line_index + 1)),
-        ))
+        if empty {
+            geometry.x0 = f32::from(self.inline_lines[0].origin.x).into();
+            geometry.x1 = geometry.x0;
+        }
+
+        Some(self.geometry_bounds(geometry, None, line_height))
     }
 
-    fn normalized_caret(&self, caret: CaretPosition) -> CaretPosition {
+    pub(super) fn normalized_caret(&self, caret: CaretPosition) -> CaretPosition {
         Self::caret_position(self.cursor(caret))
     }
 
-    fn adjacent_visual_caret(
+    pub(super) fn adjacent_visual_caret(
         &self,
         caret: CaretPosition,
         direction: VisualDirection,
@@ -479,30 +592,42 @@ impl PlatformTextLayout for ParleyLayout {
             return None;
         }
 
-        self.adjacent_caret_stop(caret, direction)
-            .map(|stop| stop.caret)
+        if !self.native_geometry {
+            return self
+                .adjacent_caret_stop(caret, direction)
+                .map(|stop| stop.caret);
+        }
+
+        let cursor = self.cursor(caret);
+
+        let moved = match direction {
+            VisualDirection::Left => cursor.previous_visual(&self.layout),
+            VisualDirection::Right => cursor.next_visual(&self.layout),
+        };
+
+        (moved != cursor).then(|| Self::caret_position(moved))
     }
 
-    fn selection_bounds(
+    pub(super) fn selection_bounds(
         &self,
-        byte_range: std::ops::Range<usize>,
+        byte_range: Range<usize>,
         line_height: Pixels,
     ) -> Vec<Bounds<Pixels>> {
         let anchor = Cursor::from_byte_index(&self.layout, byte_range.start, Affinity::Downstream);
         let focus = Cursor::from_byte_index(&self.layout, byte_range.end, Affinity::Upstream);
         let mut bounds = Vec::new();
 
-        Selection::new(anchor, focus).geometry_with(&self.layout, |geometry, line_index| {
-            bounds.push(Bounds::from_corners(
-                point(px(geometry.x0 as f32), line_height * line_index),
-                point(px(geometry.x1 as f32), line_height * (line_index + 1)),
-            ));
+        Selection::new(anchor, focus).geometry_with(&self.layout, |geometry, line_idx| {
+            bounds.push(self.geometry_bounds(geometry, Some(line_idx), line_height));
         });
 
         bounds
     }
 
-    fn inline_geometry(&self, range: std::ops::Range<usize>) -> Option<Vec<InlineRangeGeometry>> {
+    pub(super) fn inline_geometry(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> Option<Vec<InlineRangeGeometry>> {
         if range.is_empty() {
             return None;
         }
@@ -514,7 +639,10 @@ impl PlatformTextLayout for ParleyLayout {
         )
     }
 
-    fn inline_geometry_for_ranges(&self, ranges: &[Range<usize>]) -> Vec<Vec<InlineRangeGeometry>> {
+    pub(super) fn inline_geometry_for_ranges(
+        &self,
+        ranges: &[Range<usize>],
+    ) -> Vec<Vec<InlineRangeGeometry>> {
         let geometries = self.inline_cluster_geometry();
         let mut owners = vec![Vec::new(); geometries.len()];
         let mut geometry_order = (0..geometries.len()).collect::<Vec<_>>();
@@ -556,43 +684,15 @@ impl PlatformTextLayout for ParleyLayout {
         output
     }
 
-    fn logical_cluster_before(&self, caret: CaretPosition) -> Option<std::ops::Range<usize>> {
-        self.graphemes()
-            .iter()
-            .rev()
-            .find(|range| range.start < caret.index)
-            .cloned()
-    }
-
-    fn logical_cluster_after(&self, caret: CaretPosition) -> Option<std::ops::Range<usize>> {
-        self.graphemes()
-            .iter()
-            .find(|range| range.end > caret.index)
-            .cloned()
-    }
-
-    fn caret_movement(
+    pub(super) fn caret_movement(
         &self,
         caret: CaretPosition,
         movement: TextMovement,
         vertical_navigation_x: Option<Pixels>,
     ) -> CaretMovement {
         let cursor = self.cursor(caret);
-        let moved = match (movement.direction, movement.boundary) {
-            (Direction::Left | Direction::Right, Boundary::Cluster) => {
-                let direction = if movement.direction == Direction::Left {
-                    VisualDirection::Left
-                } else {
-                    VisualDirection::Right
-                };
 
-                return CaretMovement {
-                    result: self
-                        .adjacent_visual_caret(caret, direction)
-                        .unwrap_or(caret),
-                    vertical_navigation_x: None,
-                };
-            }
+        let moved = match (movement.direction, movement.boundary) {
             (Direction::Left, Boundary::Word) => cursor.previous_visual_word(&self.layout),
             (Direction::Right, Boundary::Word) => cursor.next_visual_word(&self.layout),
             (Direction::Start, Boundary::VisualLine) => Selection::from(cursor)
@@ -626,20 +726,13 @@ impl PlatformTextLayout for ParleyLayout {
                 };
 
                 let geometry = cursor.geometry(&self.layout, 0.0);
-
-                // The cursor's top edge can sit on the previous line's block range, so use its midpoint.
-                let line_index =
-                    self.line_index_at_block(((geometry.y0 + geometry.y1) / 2.) as f32);
-                let target_ix = line_index
+                let line_idx = self.line_index_for_geometry(geometry);
+                let target_idx = line_idx
                     .checked_add_signed(delta)
-                    .filter(|&target_ix| self.layout.get(target_ix).is_some());
-                let Some(target_ix) = target_ix else {
-                    let selection = Selection::from(cursor);
-                    let moved = if delta < 0 {
-                        selection.previous_line(&self.layout, false)
-                    } else {
-                        selection.next_line(&self.layout, false)
-                    };
+                    .filter(|&idx| self.layout.get(idx).is_some());
+
+                let Some(target_idx) = target_idx else {
+                    let moved = Selection::from(cursor).move_lines(&self.layout, delta, false);
 
                     return CaretMovement {
                         result: Self::caret_position(moved.focus()),
@@ -647,9 +740,9 @@ impl PlatformTextLayout for ParleyLayout {
                     };
                 };
 
-                let x = vertical_navigation_x
-                    .map_or_else(|| cursor.geometry(&self.layout, 0.0).x0 as f32, f32::from);
-                let moved = Cursor::from_point(&self.layout, x, self.native_y_for_line(target_ix));
+                let x = vertical_navigation_x.map_or(geometry.x0 as f32, f32::from);
+                let moved = Cursor::from_point(&self.layout, x, self.native_y_for_line(target_idx));
+
                 return CaretMovement {
                     result: Self::caret_position(moved),
                     vertical_navigation_x: Some(px(x)),
@@ -664,25 +757,18 @@ impl PlatformTextLayout for ParleyLayout {
         }
     }
 
-    fn selection_from_pixel_point(
+    pub(super) fn selection_from_pixel_point(
         &self,
-        pixel_point: gpui::Point<Pixels>,
+        pixel_point: Point<Pixels>,
         line_height: Pixels,
         kind: TextSelectionKind,
-    ) -> std::ops::Range<usize> {
-        let line_index = Self::line_index_from_point(pixel_point, line_height);
+    ) -> Range<usize> {
+        let (x, y) = self.native_point(pixel_point, line_height);
 
-        let y = self.native_y_for_line(line_index);
         match kind {
-            TextSelectionKind::Word => {
-                Selection::word_from_point(&self.layout, pixel_point.x.into(), y)
-            }
-            TextSelectionKind::VisualLine => {
-                Selection::line_from_point(&self.layout, pixel_point.x.into(), y)
-            }
-            TextSelectionKind::HardLine => {
-                Selection::hard_line_from_point(&self.layout, pixel_point.x.into(), y)
-            }
+            TextSelectionKind::Word => Selection::word_from_point(&self.layout, x, y),
+            TextSelectionKind::VisualLine => Selection::line_from_point(&self.layout, x, y),
+            TextSelectionKind::HardLine => Selection::hard_line_from_point(&self.layout, x, y),
         }
         .text_range()
     }

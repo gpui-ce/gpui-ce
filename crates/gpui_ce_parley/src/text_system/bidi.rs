@@ -2,25 +2,22 @@ use crate::text_system::native_layout::ParleyLayout;
 use anyhow::{Result, bail};
 use gpui::{
     Bounds, CaretAffinity, CaretMovement, CaretPosition, InlineBidiScope, InlineBoxRequest,
-    InlineRangeGeometry, InlineTextStyle, ParagraphDirection, Pixels, PlatformTextLayout, Point,
-    ResolvedDirection, Size, TextBoundary as Boundary, TextDirection as Direction, TextMovement,
-    TextRangeExt, TextRun, TextSelectionKind, UnicodeBidi, VisualDirection,
+    InlineRangeGeometry, InlineTextStyle, InlineVisualLine, ParagraphDirection, Pixels,
+    PlatformTextLayout, Point, ResolvedDirection, Size, TextBoundary as Boundary,
+    TextDirection as Direction, TextLayoutOptions, TextMovement, TextRangeExt, TextRun,
+    TextSelectionKind, UnicodeBidi, VisualDirection,
 };
 use std::{cmp::Reverse, ops::Range};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct SourceMap {
-    source_to_backend: Vec<usize>,
-    backend_to_source: Vec<usize>,
-    box_ranges: Vec<Range<usize>>,
+    pub(super) source_to_backend: Vec<usize>,
+    pub(super) backend_to_source: Vec<usize>,
+    pub(super) box_ranges: Vec<Range<usize>>,
 }
 
 impl SourceMap {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Reserved for composing preparation stages.")
-    )]
-    fn then(&self, next: &Self) -> Self {
+    pub(super) fn then(&self, next: &Self) -> Self {
         Self {
             source_to_backend: self
                 .source_to_backend
@@ -36,14 +33,14 @@ impl SourceMap {
         }
     }
 
-    fn source_index(&self, backend_idx: usize) -> usize {
+    pub(super) fn source_index(&self, backend_idx: usize) -> usize {
         self.backend_to_source
             .get(backend_idx)
             .copied()
             .unwrap_or_else(|| *self.backend_to_source.last().unwrap_or(&0))
     }
 
-    fn backend_index(&self, source_idx: usize) -> usize {
+    pub(super) fn backend_index(&self, source_idx: usize) -> usize {
         self.source_to_backend
             .get(source_idx)
             .copied()
@@ -73,11 +70,11 @@ impl SourceMap {
         self.source_index(range.start)..self.source_index(range.end)
     }
 
-    fn backend_range(&self, range: Range<usize>) -> Range<usize> {
+    pub(super) fn backend_range(&self, range: Range<usize>) -> Range<usize> {
         self.backend_index(range.start)..self.backend_index(range.end)
     }
 
-    fn backend_index_after_boxes(&self, source_idx: usize) -> usize {
+    pub(super) fn backend_index_after_boxes(&self, source_idx: usize) -> usize {
         let index = self.backend_index(source_idx);
         let box_idx = self.box_ranges.partition_point(|range| range.start < index);
 
@@ -145,9 +142,65 @@ impl SourceMappedLayout {
             _ => mapped,
         }
     }
+
+    fn logical_cluster(&self, caret: CaretPosition, before: bool) -> Option<Range<usize>> {
+        let mut backend_caret = self.map.backend_caret(caret);
+
+        for _attempt in 0..=self.inner.len() {
+            let range = self.inner.logical_cluster(backend_caret, before)?;
+            let source = self.map.source_range(range.clone());
+
+            if !source.is_empty() {
+                return Some(source);
+            }
+
+            backend_caret.index = if before { range.start } else { range.end };
+        }
+
+        None
+    }
 }
 
 impl PlatformTextLayout for SourceMappedLayout {
+    fn native_lines(&self) -> Option<&[InlineVisualLine]> {
+        self.inner.native_lines()
+    }
+
+    fn displayed_line_text(&self, line_idx: usize, _source: &str) -> Option<String> {
+        if !self.inner.native_geometry {
+            return None;
+        }
+
+        let range = self.inner.layout.get(line_idx)?.text_range();
+        let text = self.inner.text.get(range.clone())?;
+        let line = text
+            .char_indices()
+            .filter_map(|(offset, character)| {
+                let idx = range.start + offset;
+                let start = self.map.source_index(idx);
+                let end = self.map.source_index(idx + character.len_utf8());
+                let box_idx = self
+                    .map
+                    .box_ranges
+                    .partition_point(|range| range.end <= idx);
+
+                (start < end
+                    && !self
+                        .map
+                        .box_ranges
+                        .get(box_idx)
+                        .is_some_and(|range| range.contains(&idx)))
+                .then_some(character)
+            })
+            .collect();
+
+        Some(line)
+    }
+
+    fn visual_line_index(&self, caret: CaretPosition) -> usize {
+        self.inner.visual_line_index(self.map.backend_caret(caret))
+    }
+
     fn len(&self) -> usize {
         self.source_len
     }
@@ -272,37 +325,11 @@ impl PlatformTextLayout for SourceMappedLayout {
     }
 
     fn logical_cluster_before(&self, caret: CaretPosition) -> Option<Range<usize>> {
-        let mut backend_caret = self.map.backend_caret(caret);
-
-        for _attempt in 0..=self.inner.len() {
-            let range = self.inner.logical_cluster_before(backend_caret)?;
-            let source = self.map.source_range(range.clone());
-
-            if !source.is_empty() {
-                return Some(source);
-            }
-
-            backend_caret.index = range.start;
-        }
-
-        None
+        self.logical_cluster(caret, true)
     }
 
     fn logical_cluster_after(&self, caret: CaretPosition) -> Option<Range<usize>> {
-        let mut backend_caret = self.map.backend_caret(caret);
-
-        for _attempt in 0..=self.inner.len() {
-            let range = self.inner.logical_cluster_after(backend_caret)?;
-            let source = self.map.source_range(range.clone());
-
-            if !source.is_empty() {
-                return Some(source);
-            }
-
-            backend_caret.index = range.end;
-        }
-
-        None
+        self.logical_cluster(caret, false)
     }
 
     fn caret_movement(
@@ -407,14 +434,21 @@ fn controls_for_scope(
     Some((if direction.is_rtl() { rtl } else { ltr }, close))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PreparedTextKind {
+    Raw,
+    Inline,
+    FormattedInline,
+}
+
 pub(super) fn prepare_bidi_text(
     text: &str,
     runs: &[TextRun],
     text_styles: &[InlineTextStyle],
     inline_boxes: &[InlineBoxRequest],
-    direction: ParagraphDirection,
-    unicode_bidi: UnicodeBidi,
+    options: TextLayoutOptions,
     bidi_scopes: &[InlineBidiScope],
+    kind: PreparedTextKind,
 ) -> Result<PreparedBidiText> {
     // Declaration order breaks ties between insertions at the same byte offset.
     #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -423,6 +457,12 @@ pub(super) fn prepare_bidi_text(
         Open,
         CloseAfterOpen,
     }
+
+    let TextLayoutOptions {
+        direction,
+        unicode_bidi,
+        ..
+    } = options;
 
     let mut prepared_boxes = inline_boxes.to_vec();
 
@@ -512,7 +552,9 @@ pub(super) fn prepare_bidi_text(
         backend_to_source.extend(std::iter::repeat_n(source_idx, character.len_utf8()));
     };
 
-    if let Some(root_direction) = root_direction {
+    if kind == PreparedTextKind::Raw
+        && let Some(root_direction) = root_direction
+    {
         let marker = match root_direction {
             ResolvedDirection::LeftToRight => '\u{200e}',
             ResolvedDirection::RightToLeft => '\u{200f}',
@@ -536,22 +578,24 @@ pub(super) fn prepare_bidi_text(
 
         source_to_backend[source_idx] = prepared.len();
 
-        let box_start = prepared.len();
+        if kind != PreparedTextKind::FormattedInline {
+            let box_start = prepared.len();
 
-        while let Some(inline_box) =
-            inline_boxes.next_if(|inline_box| inline_box.index == source_idx)
-        {
-            inline_box.index = prepared.len();
-            append_synthetic(
-                '\u{fffc}',
-                source_idx,
-                &mut prepared,
-                &mut backend_to_source,
-            );
-        }
+            while let Some(inline_box) =
+                inline_boxes.next_if(|inline_box| inline_box.index == source_idx)
+            {
+                inline_box.index = prepared.len();
+                append_synthetic(
+                    '\u{fffc}',
+                    source_idx,
+                    &mut prepared,
+                    &mut backend_to_source,
+                );
+            }
 
-        if box_start < prepared.len() {
-            box_ranges.push(box_start..prepared.len());
+            if box_start < prepared.len() {
+                box_ranges.push(box_start..prepared.len());
+            }
         }
 
         while let Some((_idx, _phase, _boundary, _order, control)) =
@@ -564,6 +608,23 @@ pub(super) fn prepare_bidi_text(
 
         if source_idx == text.len() {
             break;
+        }
+
+        if kind == PreparedTextKind::FormattedInline
+            && let Some(inline_box) =
+                inline_boxes.next_if(|inline_box| inline_box.index == source_idx)
+        {
+            debug_assert_eq!(character, '\u{fffc}');
+            inline_box.index = prepared.len();
+            let range = prepared.len()..prepared.len() + character.len_utf8();
+
+            if let Some(previous) = box_ranges.last_mut()
+                && previous.end == range.start
+            {
+                previous.end = range.end;
+            } else {
+                box_ranges.push(range);
+            }
         }
 
         prepared.push(character);
@@ -597,7 +658,11 @@ pub(super) fn prepare_bidi_text(
     })
 }
 
-fn remap_runs(text: &str, map: &SourceMap, source_runs: &[TextRun]) -> (Vec<TextRun>, Vec<usize>) {
+pub(super) fn remap_runs(
+    text: &str,
+    map: &SourceMap,
+    source_runs: &[TextRun],
+) -> (Vec<TextRun>, Vec<usize>) {
     let last_source_byte = map.source_to_backend.len().saturating_sub(2);
     let mut source_end = 0;
     let mut backend_end = 0;
@@ -634,9 +699,9 @@ fn remap_runs(text: &str, map: &SourceMap, source_runs: &[TextRun]) -> (Vec<Text
 
 #[cfg(test)]
 mod tests {
-    use super::{SourceMap, prepare_bidi_text, remap_runs};
+    use super::{PreparedTextKind, SourceMap, prepare_bidi_text, remap_runs};
     use crate::text_system::tests::text_run;
-    use gpui::{ParagraphDirection, UnicodeBidi};
+    use gpui::{ParagraphDirection, TextLayoutOptions, UnicodeBidi};
     use gpui_fonts::IBM_PLEX;
 
     #[test]
@@ -663,9 +728,13 @@ mod tests {
             &[text_run(intermediate, IBM_PLEX.family)],
             &[],
             &[],
-            ParagraphDirection::LeftToRight,
-            UnicodeBidi::Isolate,
+            TextLayoutOptions {
+                direction: ParagraphDirection::LeftToRight,
+                unicode_bidi: UnicodeBidi::Isolate,
+                ..Default::default()
+            },
             &[],
+            PreparedTextKind::Raw,
         )
         .unwrap();
 

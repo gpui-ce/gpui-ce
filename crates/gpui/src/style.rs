@@ -587,13 +587,28 @@ pub enum ScaledFilter {
 }
 
 /// How text handles whitespace and line wrapping.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum WhiteSpace {
-    /// Normal line wrapping when text overflows the width of the element
+    /// Collapses whitespace and wraps at the available width.
     #[default]
     Normal,
-    /// No line wrapping, text will overflow the width of the element
+    /// Collapses whitespace and disables soft wrapping.
     Nowrap,
+    /// Preserves whitespace and disables soft wrapping.
+    Pre,
+    /// Preserves whitespace and allows soft wrapping.
+    PreWrap,
+    /// Collapses spaces and tabs, preserves line breaks, and allows soft wrapping.
+    PreLine,
+    /// Preserves whitespace, including trailing space widths, and wraps after spaces and tabs.
+    BreakSpaces,
+}
+
+impl WhiteSpace {
+    /// Whether this mode allows soft wrapping.
+    pub fn wraps(self) -> bool {
+        !matches!(self, Self::Nowrap | Self::Pre)
+    }
 }
 
 /// How text is truncated when it exceeds the element's width.
