@@ -74,6 +74,7 @@ derive_more = { version = "2.1.1", features = [
   "mul",
   "mul_assign",
   "not",
+  "debug",
 ] }
 futures = "0.3.32"
 futures-concurrency = "7.7.1"

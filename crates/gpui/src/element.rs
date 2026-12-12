@@ -576,7 +576,7 @@ pub struct Drawable<E: Element> {
     phase: ElementDrawPhase<E::RequestLayoutState, E::PrepaintState>,
 }
 
-#[derive(Default)]
+#[derive(Default, derive_more::Debug)]
 enum ElementDrawPhase<RequestLayoutState, PrepaintState> {
     #[default]
     Start,
@@ -584,6 +584,7 @@ enum ElementDrawPhase<RequestLayoutState, PrepaintState> {
         layout_id: LayoutId,
         global_id: Option<GlobalElementId>,
         inspector_id: Option<InspectorElementId>,
+        #[debug(skip)]
         request_layout: RequestLayoutState,
     },
     LayoutComputed {
@@ -591,6 +592,7 @@ enum ElementDrawPhase<RequestLayoutState, PrepaintState> {
         global_id: Option<GlobalElementId>,
         inspector_id: Option<InspectorElementId>,
         available_space: Size<AvailableSpace>,
+        #[debug(skip)]
         request_layout: RequestLayoutState,
     },
     Prepaint {
@@ -598,7 +600,9 @@ enum ElementDrawPhase<RequestLayoutState, PrepaintState> {
         global_id: Option<GlobalElementId>,
         inspector_id: Option<InspectorElementId>,
         bounds: Bounds<Pixels>,
+        #[debug(skip)]
         request_layout: RequestLayoutState,
+        #[debug(skip)]
         prepaint: PrepaintState,
         inline_fragments: Option<Arc<[Bounds<Pixels>]>>,
     },
@@ -829,7 +833,7 @@ impl<E: Element> Drawable<E> {
                     inline_fragments,
                 };
             }
-            _ => panic!("must call request_layout before prepaint"),
+            phase => panic!("must call request_layout before prepaint, current phase {phase:?}"),
         }
     }
 
@@ -898,7 +902,7 @@ impl<E: Element> Drawable<E> {
                 self.phase = ElementDrawPhase::Painted;
                 (request_layout, prepaint)
             }
-            _ => panic!("must call prepaint before paint"),
+            phase => panic!("must call prepaint before paint. current phase: {phase:?}"),
         }
     }
 
@@ -983,6 +987,7 @@ where
         Drawable::prepaint(self, window, cx);
     }
 
+    #[track_caller]
     #[inline]
     fn paint(&mut self, window: &mut Window, cx: &mut App) {
         Drawable::paint(self, window, cx);
