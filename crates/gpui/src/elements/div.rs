@@ -1128,25 +1128,9 @@ pub trait InteractiveElement: Sized {
         scope: StyleScope,
         f: impl FnOnce(StyleRefinement) -> StyleRefinement,
     ) -> Self {
-        match scope {
-            StyleScope::None => {
-                debug_assert!(
-                    self.interactivity().hover_style.is_none(),
-                    "hover_style (StyleScope::None) already set, property will be overwritten"
-                );
-                self.interactivity().hover_style = Some(Box::new(f(StyleRefinement::default())));
-            }
-            StyleScope::Group(group) => {
-                debug_assert!(
-                    self.interactivity().group_hover_style.is_none(),
-                    "hover_style (StyleScope::Group) already set, property will be overwritten"
-                );
-                self.interactivity().group_hover_style = Some(GroupStyle {
-                    group,
-                    style: Box::new(f(StyleRefinement::default())),
-                });
-            }
-        }
+        self.interactivity()
+            .hover_styles
+            .push((scope, Box::new(f(StyleRefinement::default()))));
         self
     }
 
@@ -3178,8 +3162,7 @@ pub struct Interactivity {
     pub(crate) focus_style: Option<Box<StyleRefinement>>,
     pub(crate) in_focus_style: Option<Box<StyleRefinement>>,
     pub(crate) focus_visible_style: Option<Box<StyleRefinement>>,
-    pub(crate) hover_style: Option<Box<StyleRefinement>>,
-    pub(crate) group_hover_style: Option<GroupStyle>,
+    pub(crate) hover_styles: Vec<(StyleScope, Box<StyleRefinement>)>,
     pub(crate) active_style: Option<Box<StyleRefinement>>,
     pub(crate) group_active_style: Option<GroupStyle>,
     pub(crate) drag_over_style:
@@ -3438,7 +3421,7 @@ impl Interactivity {
                         let clicked_state = clicked_state.borrow();
                         self.active = Some(clicked_state.element);
                     }
-                    if self.hover_style.is_some() || self.group_hover_style.is_some() {
+                    if !self.hover_styles.is_empty() {
                         element_state
                             .hover_state
                             .get_or_insert_with(Default::default);
@@ -3487,8 +3470,7 @@ impl Interactivity {
             || self.group.is_some()
             || self.scroll_offset.is_some()
             || self.tracked_focus_handle.is_some()
-            || self.hover_style.is_some()
-            || self.group_hover_style.is_some()
+            || !self.hover_styles.is_empty()
             || !self.hover_region_listeners.is_empty()
             || !self.mouse_up_listeners.is_empty()
             || !self.mouse_pressure_listeners.is_empty()
@@ -3832,16 +3814,6 @@ impl Interactivity {
         }
     }
 
-    fn has_drag_over_styles(&self) -> bool {
-        self.drag_over_style.is_some() || {
-            // whether there is a drop listener which affects styling
-            self.drop_listeners
-                .iter()
-                .find(|(_, listener)| listener.on_drag_over.is_some())
-                .is_some()
-        }
-    }
-
     fn paint_mouse_listeners(
         &mut self,
         hitbox: &Hitbox,
@@ -3952,54 +3924,78 @@ impl Interactivity {
             })
         }
 
-        if self.hover_style.is_some()
-            || self.base_style.mouse_cursor.is_some()
-            || cx.active_drag.is_some() && self.has_drag_over_styles()
-        {
-            let hitbox = hitbox.clone();
-            let hover_state = self.hover_style.as_ref().and_then(|_| {
-                element_state
-                    .as_ref()
-                    .and_then(|state| state.hover_state.as_ref())
-                    .cloned()
-            });
+        // Scopes for hovering that need to be listened for to trigger element updates.
+        let effective_hover_scopes = {
+            let mut effective_hover_scopes = self
+                .hover_styles
+                .iter()
+                .map(|(scope, _)| scope.clone())
+                .collect::<collections::HashSet<_>>();
+
+            let has_mouse_cursor_style = self.base_style.mouse_cursor.is_some();
+            let has_active_drag = cx.active_drag.is_some();
+            let has_drag_over_styles = self.drag_over_style.is_some() || {
+                // whether there is a drop listener which affects styling
+                self.drop_listeners
+                    .iter()
+                    .find(|(_, listener)| listener.on_drag_over.is_some())
+                    .is_some()
+            };
+            // if there are any auxiliary styles that respond to the element becoming hovered,
+            // we ensure that hover-on-this-element is detected even if there isnt
+            // an explicit hover style assigned.
+            if has_mouse_cursor_style || has_active_drag || has_drag_over_styles {
+                effective_hover_scopes.insert(StyleScope::None);
+            }
+
+            effective_hover_scopes
+        };
+        // The result of this block is triggering App::notify and
+        // updating ElementHoverState while an element is hovered.
+        let hover_triggers = effective_hover_scopes
+            .into_iter()
+            .filter_map(|scope| {
+                let hitbox_id = match &scope {
+                    StyleScope::None => hitbox.id,
+                    StyleScope::Group(group_id) => GroupHitboxes::get(group_id, cx)?,
+                };
+                Some((scope, hitbox_id))
+            })
+            .collect::<Vec<_>>();
+        if !hover_triggers.is_empty() {
+            let hover_state = element_state
+                .as_ref()
+                .and_then(|state| state.hover_state.as_ref())
+                .cloned();
             let current_view = window.current_view();
 
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
-                let hovered = hitbox.is_hovered(window);
-                let was_hovered = hover_state
-                    .as_ref()
-                    .is_some_and(|state| state.borrow().element);
-                if phase == DispatchPhase::Capture && hovered != was_hovered {
-                    if let Some(hover_state) = &hover_state {
-                        hover_state.borrow_mut().element = hovered;
-                        cx.notify(current_view);
+                if !phase.capture() {
+                    return;
+                }
+                let Some(hover_state) = &hover_state else {
+                    return;
+                };
+
+                let mut any_updated = false;
+                for (scope, hitbox_id) in &hover_triggers {
+                    let is_hovered = hitbox_id.is_hovered(window);
+                    let was_hovered = hover_state.borrow().contains(&scope);
+                    if is_hovered == was_hovered {
+                        continue;
+                    }
+
+                    any_updated = true;
+                    if is_hovered {
+                        hover_state.borrow_mut().insert(scope.clone());
+                    } else {
+                        hover_state.borrow_mut().remove(&scope);
                     }
                 }
+                if any_updated {
+                    cx.notify(current_view);
+                }
             });
-        }
-
-        if let Some(group_hover) = self.group_hover_style.as_ref() {
-            if let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx) {
-                let hover_state = element_state
-                    .as_ref()
-                    .and_then(|element| element.hover_state.as_ref())
-                    .cloned();
-                let current_view = window.current_view();
-
-                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
-                    let group_hovered = group_hitbox_id.is_hovered(window);
-                    let was_group_hovered = hover_state
-                        .as_ref()
-                        .is_some_and(|state| state.borrow().group);
-                    if phase == DispatchPhase::Capture && group_hovered != was_group_hovered {
-                        if let Some(hover_state) = &hover_state {
-                            hover_state.borrow_mut().group = group_hovered;
-                            cx.notify(current_view);
-                        }
-                    }
-                });
-            }
         }
 
         let drag_cursor_style = self.base_style.as_ref().mouse_cursor;
@@ -4427,12 +4423,14 @@ impl Interactivity {
     }
 
     fn paint_hover_group_handler(&self, window: &mut Window, cx: &mut App) {
-        let group_hitbox = self
-            .group_hover_style
-            .as_ref()
-            .and_then(|group_hover| GroupHitboxes::get(&group_hover.group, cx));
+        for (scope, _) in &self.hover_styles {
+            let StyleScope::Group(group_id) = scope else {
+                continue;
+            };
+            let Some(group_hitbox) = GroupHitboxes::get(group_id, cx) else {
+                continue;
+            };
 
-        if let Some(group_hitbox) = group_hitbox {
             let was_hovered = group_hitbox.is_hovered(window);
             let current_view = window.current_view();
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
@@ -4567,38 +4565,28 @@ impl Interactivity {
         }
 
         if !cx.has_active_drag() {
-            if let Some(group_hover) = self.group_hover_style.as_ref() {
-                let is_group_hovered =
-                    if let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx) {
-                        !window.last_input_was_touch() && group_hitbox_id.is_hovered(window)
-                    } else if let Some(element_state) = element_state.as_ref() {
-                        element_state
+            for (scope, style_refinement) in &self.hover_styles {
+                let hitbox_id = match scope {
+                    StyleScope::None => hitbox.map(|hitbox| hitbox.id),
+                    StyleScope::Group(group_id) => GroupHitboxes::get(group_id, cx),
+                };
+                let is_hovered = match (hitbox_id, element_state.as_ref()) {
+                    (Some(hitbox_id), _) => {
+                        !window.last_input_was_touch() && hitbox_id.is_hovered(window)
+                    }
+                    (None, Some(element_state)) => {
+                        let hovered = element_state
                             .hover_state
                             .as_ref()
-                            .is_some_and(|state| state.borrow().group_is_active(window))
-                    } else {
-                        false
-                    };
-
-                if is_group_hovered {
-                    style.refine(&group_hover.style);
-                }
-            }
-
-            if let Some(hover_style) = self.hover_style.as_ref() {
-                let is_hovered = if let Some(hitbox) = hitbox {
-                    !window.last_input_was_touch() && hitbox.is_hovered(window)
-                } else if let Some(element_state) = element_state.as_ref() {
-                    element_state
-                        .hover_state
-                        .as_ref()
-                        .is_some_and(|state| state.borrow().element_is_active(window))
-                } else {
-                    false
+                            .is_some_and(|state| state.borrow().contains(&scope));
+                        hovered
+                            && !window.last_input_was_keyboard()
+                            && !window.last_input_was_touch()
+                    }
+                    _ => false,
                 };
-
                 if is_hovered {
-                    style.refine(hover_style);
+                    style.refine(style_refinement);
                 }
             }
         }
@@ -4858,24 +4846,7 @@ impl ElementClickedState {
 }
 
 /// Whether an element, or a group that contains it, is hovered.
-#[derive(Copy, Clone, Default, Eq, PartialEq)]
-pub struct ElementHoverState {
-    /// True if this element's group is hovered.
-    pub group: bool,
-
-    /// True if this element is hovered.
-    pub element: bool,
-}
-
-impl ElementHoverState {
-    fn group_is_active(&self, window: &Window) -> bool {
-        self.group && !window.last_input_was_keyboard() && !window.last_input_was_touch()
-    }
-
-    fn element_is_active(&self, window: &Window) -> bool {
-        self.element && !window.last_input_was_keyboard() && !window.last_input_was_touch()
-    }
-}
+pub type ElementHoverState = std::collections::HashSet<StyleScope>;
 
 pub(crate) enum ActiveTooltip {
     /// Currently delaying before showing the tooltip.

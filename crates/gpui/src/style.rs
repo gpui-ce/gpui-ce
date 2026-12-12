@@ -461,7 +461,7 @@ pub enum LayoutDirection {
 }
 
 /// Named enum for scoping style changes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StyleScope {
     /// The style will only be applied for this element.
     None,
