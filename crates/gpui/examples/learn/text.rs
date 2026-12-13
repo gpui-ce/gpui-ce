@@ -8,6 +8,7 @@
 //! 4. Text Overflow - Ellipsis, truncation, line clamping
 //! 5. Styled Text - Inline style variations with highlights
 //! 6. Character Grid - Unicode and emoji support
+#![allow(deprecated)]
 
 #[path = "../shared/prelude.rs"]
 mod example_prelude;

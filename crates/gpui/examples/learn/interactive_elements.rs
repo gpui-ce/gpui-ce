@@ -6,6 +6,7 @@
 //! 2. Hover states - hover styling and on_hover callbacks
 //! 3. Mouse events - mouse down, mouse up, mouse move
 //! 4. Drag and drop - draggable elements and drop targets
+#![allow(deprecated)]
 
 #[path = "../shared/prelude.rs"]
 mod example_prelude;

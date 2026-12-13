@@ -6,6 +6,7 @@
 //! 1. `use_state` - Hook-like state scoped to an element's lifetime
 //! 2. `RenderOnce` - Stateless component that receives state from parent
 //! 3. `Render` - Entity-backed view with persistent internal state
+#![allow(deprecated)]
 
 #[path = "../shared/prelude.rs"]
 mod example_prelude;

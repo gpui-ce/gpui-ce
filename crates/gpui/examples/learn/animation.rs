@@ -6,6 +6,7 @@
 //! 2. Easing functions - ease_in_out, bounce, linear
 //! 3. Transformations - rotate, scale, translate
 //! 4. Repeating and duration controls
+#![allow(deprecated)]
 
 #[path = "../shared/prelude.rs"]
 mod example_prelude;

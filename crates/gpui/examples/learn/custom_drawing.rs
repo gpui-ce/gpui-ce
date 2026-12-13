@@ -6,6 +6,7 @@
 //! 2. `PathBuilder` - Creating custom vector shapes
 //! 3. `window.paint_*` methods - Drawing quads, paths, and more
 //! 4. Interactive drawing - Responding to mouse events
+#![allow(deprecated)]
 
 use gpui::colors::Colors;
 use gpui::{
