@@ -901,7 +901,7 @@ impl InteractiveElement for UniformList {
 
 #[cfg(test)]
 mod test {
-    use crate::TestAppContext;
+    use crate::{TestAppContext, context::AppContextWindow};
 
     #[gpui::test]
     fn scroll_to_bottom_in_flipped_list_does_not_overflow(cx: &mut TestAppContext) {
