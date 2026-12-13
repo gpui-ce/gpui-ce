@@ -2,17 +2,18 @@ use super::{test_system, test_system_with_fonts, text_run};
 
 use crate::{
     test_support::{
-        OVERFLOW_CASES, OVERFLOW_TEXT, OverflowParagraph, SCALE_FACTOR, first_group_color,
-        logical_bounds, open_overflow_paragraph, quads, second_group_color, update_view,
+        CapturedParagraphs, OVERFLOW_CASES, OVERFLOW_TEXT, OverflowParagraph, ParagraphProbe,
+        SCALE_FACTOR, first_group_color, logical_bounds, open_overflow_paragraph, quads,
+        second_group_color, update_view,
     },
     text_system::ParleyTextSystem,
 };
 
 use gpui::{
-    Bounds, Context, FontWeight as GpuiFontWeight, FontWidth, HeadlessAppContext, HighlightStyle,
-    Hsla, InlineLayout, IntoElement, Pixels, PlatformTextSystem, Point, Render, StyledText,
-    TestTextSystem, TextAlign, TextLayoutOptions, TextLayoutRequest, TruncateFrom, Window,
-    WindowHandle, div, font, prelude::*, px, size,
+    Bounds, CaretPosition, Context, FontWeight as GpuiFontWeight, FontWidth, HeadlessAppContext,
+    HighlightStyle, Hsla, InlineLayout, IntoElement, Pixels, PlatformTextSystem, Point, Render,
+    StyledText, TestTextSystem, TextAlign, TextLayout, TextLayoutOptions, TextLayoutRequest,
+    TruncateFrom, Window, WindowHandle, div, font, prelude::*, px, size,
 };
 use gpui_fonts::{IBM_PLEX, IBM_PLEX_SEMIBOLD, LILEX, NOTO_SANS};
 
@@ -526,6 +527,99 @@ fn block_paragraph_remeasures_nowrap_overflow_and_restores_original_text() {
     }
 }
 
+const FORMATTING_PARITY_TEXT: &str = "  café\t \r\n  words with different spacing and enough content to trigger truncation as the available width gets narrower.  ";
+
+struct FormattingParity {
+    width: Pixels,
+    standalone: TextLayout,
+    inline: CapturedParagraphs,
+}
+
+impl Render for FormattingParity {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let text = || highlighted(FORMATTING_PARITY_TEXT, first_group_color());
+        let standalone = text();
+        self.standalone = standalone.layout().clone();
+
+        let style = || {
+            div()
+                .w(self.width)
+                .font_family(IBM_PLEX.family)
+                .text_size(px(14.))
+                .line_height(px(24.))
+                .text_center()
+                .text_ellipsis()
+                .line_clamp(2)
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .items_start()
+            .child(style().flex().flex_col().child(standalone))
+            .child(ParagraphProbe {
+                element: style().block().child(text()),
+                painted: self.inline.clone(),
+                measurements: None,
+            })
+    }
+}
+
+#[test]
+fn standalone_text_and_inline_paragraphs_share_geometry_after_reflow() {
+    let mut cx = headless();
+
+    let window = cx
+        .open_window(size(px(900.), px(200.)), |_, cx| {
+            cx.new(|_| FormattingParity {
+                width: px(800.),
+                standalone: TextLayout::default(),
+                inline: CapturedParagraphs::default(),
+            })
+        })
+        .unwrap();
+
+    cx.run_until_parked();
+
+    for (width, truncated) in [(800., false), (140., true), (800., false)] {
+        update_view(&mut cx, window, |view| view.width = px(width));
+
+        cx.update(|cx| {
+            let view = window.read(cx).unwrap();
+            let inline = view.inline.borrow();
+            let (displayed, inline_layout) = &inline[0];
+
+            assert_eq!(view.standalone.text(), displayed.as_ref(), "width {width}");
+            assert_eq!(displayed.contains('…'), truncated, "width {width}");
+
+            if !truncated {
+                assert_eq!(view.standalone.text(), FORMATTING_PARITY_TEXT);
+                assert_eq!(
+                    view.standalone.wrapped_text(),
+                    "café words with different spacing and enough content to trigger truncation as the available width gets narrower."
+                );
+            }
+
+            let shaped = view.standalone.line_layout_for_index(0).unwrap();
+            let standalone = &shaped.layout.platform_layout;
+            let inline = &inline_layout.layout.platform_layout;
+
+            assert_eq!(
+                standalone.native_lines(),
+                Some(inline_layout.lines.as_slice())
+            );
+
+            assert_eq!(standalone.size(), inline.size());
+
+            assert_eq!(
+                standalone.caret_bounds(CaretPosition::default(), px(24.)),
+                inline.caret_bounds(CaretPosition::default(), px(24.)),
+            );
+        });
+    }
+}
+
 struct NestedWrapping {
     width: f32,
     font_width: FontWidth,
@@ -748,6 +842,82 @@ fn inline_sizing_depends_on_parent_context() {
             }
         }
     }
+}
+
+#[derive(Default)]
+struct IntrinsicGrid {
+    min_content: bool,
+    nowrap: bool,
+}
+
+impl Render for IntrinsicGrid {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let grid = div().grid();
+        let grid = if self.min_content {
+            // Leave the flexible track only its intrinsic minimum.
+            grid.w(px(1.)).grid_cols_min_content(1)
+        } else {
+            grid.grid_cols_max_content(1)
+        };
+
+        let paragraph = div()
+            .block()
+            .font_family(IBM_PLEX.family)
+            .text_size(px(17.))
+            .line_height(px(24.))
+            .when(self.nowrap, |paragraph| paragraph.whitespace_nowrap())
+            .debug_selector(|| "intrinsic-paragraph".into())
+            .child(div().inline().text_size(px(21.)).child("before אבג "))
+            .child(
+                div()
+                    .inline_flex()
+                    .w(px(100.))
+                    .h(px(20.))
+                    .debug_selector(|| "intrinsic-box".into()),
+            )
+            .child(" after\nshort");
+
+        div().size_full().items_start().child(grid.child(paragraph))
+    }
+}
+
+#[test]
+fn intrinsic_grid_reflows_text_and_atomic_boxes_at_min_content() {
+    let mut cx = headless();
+
+    let window = cx
+        .open_window(size(px(400.), px(220.)), |_, cx| {
+            cx.new(|_| IntrinsicGrid::default())
+        })
+        .unwrap();
+
+    cx.run_until_parked();
+
+    let bounds = |cx: &mut HeadlessAppContext| {
+        ["intrinsic-paragraph", "intrinsic-box"].map(|selector| {
+            cx.debug_bounds(window.into(), selector)
+                .unwrap()
+                .unwrap_or_else(|| panic!("missing debug bounds for {selector}"))
+        })
+    };
+
+    let [max_content, wide_box] = bounds(&mut cx);
+
+    update_view(&mut cx, window, |view| view.min_content = true);
+
+    let [min_content, narrow_box] = bounds(&mut cx);
+
+    assert_close(min_content.size.width, px(100.), "min-content fits the box");
+    assert!(max_content.size.width > min_content.size.width);
+    assert!(min_content.size.height > max_content.size.height);
+    assert_eq!(narrow_box.size, wide_box.size);
+    assert_eq!(narrow_box.origin.x, min_content.origin.x);
+    assert!(narrow_box.origin.y > wide_box.origin.y);
+    assert!(narrow_box.bottom() <= min_content.bottom());
+
+    update_view(&mut cx, window, |view| view.nowrap = true);
+
+    assert_eq!(bounds(&mut cx), [max_content, wide_box]);
 }
 
 struct MixedFlow;

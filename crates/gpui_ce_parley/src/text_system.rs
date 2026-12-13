@@ -7,9 +7,10 @@ use gpui::{
     InlineBoxRequest, InlineLayout, InlineLayoutRequest, InlineTextStyle, InlineVisualLine,
     LineLayout, Pixels, PlatformTextSystem, PositionedInlineBox, PreparedRasterStyle,
     RasterStyleRequest, RasterizedGlyph, RenderGlyphParams, ResolvedDirection, Size, TextAlign,
-    TextLayoutRequest, TextRenderingMode, TextRun, WhiteSpace,
+    TextLayoutRequest, TextRenderingMode, TextRun, WhiteSpace, px,
 };
 use parking_lot::{Mutex, RwLock};
+use parley::layout::ContentWidths;
 use parley::{FontContext, LayoutContext};
 use shaping::{ParagraphCache, ParagraphResultCache};
 
@@ -134,6 +135,7 @@ struct ParleyLayoutResult {
     inline_lines: Vec<InlineVisualLine>,
     inline_boxes: Vec<PositionedInlineBox>,
     size: Size<Pixels>,
+    content_widths: ContentWidths,
 }
 
 fn inline_alignment_offset(
@@ -443,6 +445,8 @@ impl PlatformTextSystem for ParleyTextSystem {
             lines: result.inline_lines,
             boxes: result.inline_boxes,
             size: result.size,
+            min_content_width: px(result.content_widths.min),
+            max_content_width: px(result.content_widths.max),
         }
     }
 }

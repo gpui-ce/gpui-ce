@@ -47,11 +47,10 @@ pub fn update_view<View: Render>(
 
 pub type CapturedParagraphs = Rc<RefCell<Vec<(SharedString, Arc<InlineLayout>)>>>;
 
-struct ParagraphProbe {
-    element: Div,
-    painted: CapturedParagraphs,
-    measurements: CapturedParagraphs,
-    remeasure: bool,
+pub(crate) struct ParagraphProbe {
+    pub(crate) element: Div,
+    pub(crate) painted: CapturedParagraphs,
+    pub(crate) measurements: Option<CapturedParagraphs>,
 }
 
 impl IntoElement for ParagraphProbe {
@@ -85,8 +84,8 @@ impl Element for ParagraphProbe {
             .element
             .request_layout(global_id, inspector_id, window, cx);
 
-        if self.remeasure {
-            self.measurements.borrow_mut().clear();
+        if let Some(measurements) = &self.measurements {
+            measurements.borrow_mut().clear();
 
             for width in [80., 200., 2000., 80.] {
                 window.compute_layout(
@@ -98,7 +97,7 @@ impl Element for ParagraphProbe {
                     cx,
                 );
 
-                self.measurements
+                measurements
                     .borrow_mut()
                     .extend(state.measured_inline_paragraphs());
             }
@@ -223,8 +222,7 @@ impl Render for OverflowParagraph {
             .child(div().w(px(self.width)).child(ParagraphProbe {
                 element: paragraph,
                 painted: self.painted.clone(),
-                measurements: self.measurements.clone(),
-                remeasure: self.remeasure,
+                measurements: self.remeasure.then(|| self.measurements.clone()),
             }))
     }
 }
