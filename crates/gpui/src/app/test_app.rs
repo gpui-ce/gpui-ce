@@ -43,11 +43,11 @@
 //! ```
 
 use crate::{
-    AnyWindowHandle, App, AppCell, AssetRegistry, AsyncApp, BackgroundExecutor, BorrowAppContext,
-    Bounds, ClipboardItem, Context, Entity, ForegroundExecutor, Global, InputEvent, Keystroke,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Platform,
-    PlatformTextSystem, Point, Render, Size, Task, TestDispatcher, TestPlatform, TextSystem,
-    Window, WindowBounds, WindowHandle, WindowOptions, app::GpuiMode, context::*,
+    AnyWindowHandle, App, AppCell, AssetRegistry, AsyncApp, BackgroundExecutor, Bounds,
+    ClipboardItem, Context, Entity, ForegroundExecutor, InputEvent, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Platform, PlatformTextSystem, Point,
+    Render, Size, Task, TestDispatcher, TestPlatform, TextSystem, Window, WindowBounds,
+    WindowHandle, WindowOptions, app::GpuiMode, context::*,
 };
 use std::{future::Future, rc::Rc, sync::Arc, time::Duration};
 
@@ -352,12 +352,14 @@ impl TestApp {
     }
 
     /// Returns whether a global of type `G` is set.
-    pub fn has_global<G: Global>(&self) -> bool {
+    #[allow(deprecated)]
+    pub fn has_global<G: crate::Global>(&self) -> bool {
         self.read(|cx| cx.has_global::<G>())
     }
 
     /// Sets the global of type `G`, replacing any previous value, then runs pending tasks.
-    pub fn set_global<G: Global>(&mut self, global: G) {
+    #[allow(deprecated)]
+    pub fn set_global<G: crate::Global>(&mut self, global: G) {
         self.update(|cx| cx.set_global(global));
     }
 
@@ -366,7 +368,8 @@ impl TestApp {
     /// # Panics
     ///
     /// Panics if no global of type `G` is set. Check with [`TestApp::has_global`] first.
-    pub fn read_global<G: Global, R>(&self, f: impl FnOnce(&G, &App) -> R) -> R {
+    #[allow(deprecated)]
+    pub fn read_global<G: crate::Global, R>(&self, f: impl FnOnce(&G, &App) -> R) -> R {
         self.read(|cx| f(cx.global(), cx))
     }
 
@@ -375,7 +378,12 @@ impl TestApp {
     /// # Panics
     ///
     /// Panics if no global of type `G` is set.
-    pub fn update_global<G: Global, R>(&mut self, f: impl FnOnce(&mut G, &mut App) -> R) -> R {
+    #[allow(deprecated)]
+    pub fn update_global<G: crate::Global, R>(
+        &mut self,
+        f: impl FnOnce(&mut G, &mut App) -> R,
+    ) -> R {
+        use crate::BorrowAppContext;
         self.update(|cx| cx.update_global(f))
     }
 
@@ -901,11 +909,12 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn test_globals() {
         let mut app = TestApp::new();
 
         struct MyGlobal(String);
-        impl Global for MyGlobal {}
+        impl crate::Global for MyGlobal {}
 
         assert!(!app.has_global::<MyGlobal>());
 

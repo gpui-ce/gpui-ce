@@ -901,13 +901,13 @@ impl InteractiveElement for UniformList {
 
 #[cfg(test)]
 mod test {
-    use crate::{TestAppContext, context::AppContextWindow};
+    use crate::{TestAppContext, context::*};
 
     #[gpui::test]
     fn scroll_to_bottom_in_flipped_list_does_not_overflow(cx: &mut TestAppContext) {
         use crate::{
-            AppContext as _, Context, IntoElement, Render, Styled, UniformListScrollHandle, Window,
-            div, px, size, uniform_list,
+            Context, IntoElement, Render, Styled, UniformListScrollHandle, Window, div, px, size,
+            uniform_list,
         };
 
         struct FlippedRows(UniformListScrollHandle);

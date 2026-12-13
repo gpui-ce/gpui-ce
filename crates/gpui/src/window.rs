@@ -3,7 +3,7 @@ use crate::{
     AsyncWindowContext, AtlasTile, AvailableSpace, BackdropFilter, Background, BorderStyle, Bounds,
     BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
-    EntityId, EventEmitter, FileDropEvent, Filter, FilterBoundary, FontId, Global, GlobalElementId,
+    EntityId, EventEmitter, FileDropEvent, Filter, FilterBoundary, FontId, GlobalElementId,
     GlyphId, GlyphRenderMode, GpuSpecs, InputHandler, IntoElement, IsZero, KeyBinding, KeyContext,
     KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, Lerp, LineLayoutIndex, Modifiers,
     ModifiersChangedEvent, MonochromeSprite, Motion, MouseButton, MouseEvent, MouseMoveEvent,
@@ -6763,7 +6763,9 @@ impl Window {
 
     /// Register the given handler to be invoked whenever the global of the given type
     /// is updated.
-    pub fn observe_global<G: Global>(
+    #[deprecated(note = "use new global entities api")]
+    #[allow(deprecated)]
+    pub fn observe_global<G: crate::Global>(
         &mut self,
         cx: &mut App,
         f: impl Fn(&mut Window, &mut App) + 'static,

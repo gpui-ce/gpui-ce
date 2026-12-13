@@ -132,7 +132,6 @@ impl DeferredPriority {
 /// Internal global to track the depth of deferred renders during prepaint.
 #[derive(Default)]
 pub(crate) struct DeferredPriorityStackCache(Vec<usize>);
-impl crate::Global for DeferredPriorityStackCache {}
 impl DeferredPriorityStackCache {
     pub(crate) fn push(priority: usize, cx: &mut App) {
         let entity = cx.get_global_or_insert_default::<Self>();

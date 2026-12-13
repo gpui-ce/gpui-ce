@@ -1,8 +1,7 @@
 //! Module containing various [`AppContext`] subdomain traits for common accessors of [`App`].
 use crate::{
     AnyEntity, AnyHash, AnyView, AnyWindowHandle, App, AsEntityId, AssetEntry, Context, Entity,
-    EntityBuilder, EntityId, EventEmitter, Global, GpuiBorrow, Reservation, Result, Window,
-    WindowHandle,
+    EntityBuilder, EntityId, EventEmitter, GpuiBorrow, Reservation, Result, Window, WindowHandle,
     app_borrow::{BorrowApp, BorrowAppMut, UpgradeApp},
 };
 use gpui_shared_string::SharedString;
