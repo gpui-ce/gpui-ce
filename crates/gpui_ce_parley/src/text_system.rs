@@ -4,10 +4,10 @@ use fontique::Blob;
 use fonts::{empty_font_context, family_names, register_font_blobs};
 use gpui::{
     Bounds, ColorGlyphKind, Font, FontId, FontMetrics, GlyphId, GlyphRasterizer, InlineBidiScope,
-    InlineBoxRequest, InlineLayout, InlineLayoutRequest, InlineTextMetrics, InlineTextStyle,
-    InlineVisualLine, LineLayout, Pixels, PlatformTextSystem, PositionedInlineBox,
-    PreparedRasterStyle, RasterStyleRequest, RasterizedGlyph, RenderGlyphParams, ResolvedDirection,
-    Size, TextAlign, TextLayoutRequest, TextRenderingMode, TextRun,
+    InlineBoxRequest, InlineLayout, InlineLayoutRequest, InlineTextStyle, InlineVisualLine,
+    LineLayout, Pixels, PlatformTextSystem, PositionedInlineBox, PreparedRasterStyle,
+    RasterStyleRequest, RasterizedGlyph, RenderGlyphParams, ResolvedDirection, Size, TextAlign,
+    TextLayoutRequest, TextRenderingMode, TextRun, WhiteSpace,
 };
 use parking_lot::{Mutex, RwLock};
 use parley::{FontContext, LayoutContext};
@@ -26,16 +26,12 @@ mod fonts;
 mod native_layout;
 mod paragraphs;
 mod shaping;
+mod whitespace;
 
 struct ParleyState {
     font_context: FontContext,
     box_font_context: Option<FontContext>,
-    layout_context: LayoutContext<ParleyBrush>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-struct ParleyBrush {
-    source_run: usize,
+    layout_context: LayoutContext<usize>,
 }
 
 struct BoundedCache<Key, Value, const CAPACITY: usize> {
@@ -127,7 +123,8 @@ struct ParleyInlineLayoutParams<'a> {
     boxes: &'a [InlineBoxRequest],
     text_styles: &'a [InlineTextStyle],
     line_height: Pixels,
-    text_metrics: InlineTextMetrics,
+    base_font: &'a Font,
+    white_space: WhiteSpace,
     bidi_scopes: &'a [InlineBidiScope],
 }
 
@@ -427,7 +424,8 @@ impl PlatformTextSystem for ParleyTextSystem {
                     boxes: request.boxes,
                     text_styles: request.text_styles,
                     line_height: request.line_height,
-                    text_metrics: request.text_metrics,
+                    base_font: request.base_font,
+                    white_space: request.white_space,
                     bidi_scopes: request.bidi_scopes,
                 }),
             })

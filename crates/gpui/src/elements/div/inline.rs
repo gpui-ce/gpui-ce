@@ -1,12 +1,10 @@
 use crate::elements::div::ScrollHandle;
-use crate::elements::text::{
-    TruncationCandidate, text_layout_fits, truncate_with_measured_candidates,
-};
+use crate::elements::text::{TruncationCandidate, measure_inline_text};
 use crate::{
-    App, AvailableSpace, Bounds, Display, InlineBidiScope, InlineBoxRequest, InlineLayout,
-    InlineLayoutRequest, InlineTextMetrics, InlineTextStyle, LayoutId, Pixels, Point, Position,
-    SharedString, Size, Style, TextLayout, TextLayoutTruncation, TextRun, TextStyle, UnicodeBidi,
-    WhiteSpace, Window, WindowTextSystem, place_inline_layout, size,
+    App, AvailableSpace, Bounds, Display, InlineBidiScope, InlineBoxRequest, InlineBoxStyle,
+    InlineLayout, InlineLayoutRequest, InlineTextStyle, LayoutId, Pixels, Point, Position,
+    SharedString, Size, Style, TextLayout, TextLayoutOptions, TextLayoutTruncation, TextRun,
+    TextStyle, UnicodeBidi, WhiteSpace, Window, WindowTextSystem, place_inline_layout, size,
 };
 
 use collections::FxHashMap;
@@ -18,7 +16,6 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
-use unicode_segmentation::UnicodeSegmentation;
 
 /// Resolved content published by the element's ordinary layout request. Wrappers that return
 /// the same layout ID automatically retain this content and the element's normal lifecycle.
@@ -28,10 +25,12 @@ pub(crate) enum InlineContent {
         runs: Arc<[TextRun]>,
         font_size: Pixels,
         line_height: Pixels,
+        white_space: WhiteSpace,
     },
 
     Container {
         children: SmallVec<[LayoutId; 2]>,
+        box_style: InlineBoxStyle,
     },
 
     /// Content with its own interaction and text layout, such as InteractiveText.
@@ -45,6 +44,21 @@ pub(super) fn is_in_flow_inline_container(window: &Window, layout_id: LayoutId) 
             window.inline_content(layout_id).as_deref(),
             Some(InlineContent::Container { .. })
         )
+}
+
+pub(super) fn resolve_box_style(text_style: &TextStyle, window: &Window) -> InlineBoxStyle {
+    let rem_size = window.rem_size();
+
+    let line_height = text_style
+        .line_height
+        .to_pixels(text_style.font_size, rem_size);
+
+    InlineBoxStyle {
+        font: text_style.font(),
+        font_size: text_style.font_size.to_pixels(rem_size),
+        line_height: window.pixel_snap(line_height),
+        white_space: Some(text_style.white_space),
+    }
 }
 
 struct InlineSpan {
@@ -78,62 +92,29 @@ impl InlineDocument {
             .collect()
     }
 
-    fn layout(
+    fn measure(
         self: &Rc<Self>,
         request: InlineLayoutRequest<'_>,
         truncation: &TextLayoutTruncation,
         text_system: &WindowTextSystem,
     ) -> (Rc<Self>, Arc<InlineLayout>) {
-        // Removing embedded widgets also requires suppressing their painting and hit regions.
-        let Some(width) = truncation.width.filter(|_width| self.boxes.is_empty()) else {
-            return (self.clone(), text_system.layout_inline(request));
-        };
-
-        let max_lines = request.options.line_clamp;
-        let request = InlineLayoutRequest {
-            options: crate::TextLayoutOptions {
-                line_clamp: None,
-                ..request.options
-            },
-            ..request
-        };
-        let probe = text_system.layout_inline(request);
-        let fits = |layout: &InlineLayout| text_layout_fits(&layout.layout, width, max_lines);
-
-        if fits(&probe) {
-            return (self.clone(), probe);
-        }
-
-        let boundaries = self
-            .text
-            .grapheme_indices(true)
-            .map(|(index, _grapheme)| index)
-            .chain(std::iter::once(self.text.len()));
-
-        let (_candidate, measurement) = truncate_with_measured_candidates(
-            &self.text,
-            boundaries,
-            None,
-            &truncation.affix,
-            &self.runs,
-            truncation.source,
-            |candidate| {
+        let (document, layout) =
+            measure_inline_text(request, truncation, text_system, |candidate, probe| {
                 let document = self.truncated(candidate);
                 let bidi_scopes = document.bidi_scopes();
+
                 let layout = text_system.layout_inline(InlineLayoutRequest {
                     text: &document.text,
                     runs: &document.runs,
                     text_styles: &document.text_styles,
                     bidi_scopes: &bidi_scopes,
-                    ..request
+                    ..probe
                 });
-                let fits = fits(&layout);
 
-                ((Rc::new(document), layout), fits)
-            },
-        );
+                (Rc::new(document), layout)
+            });
 
-        measurement
+        (document.unwrap_or_else(|| self.clone()), layout)
     }
 
     fn truncated(&self, candidate: &TruncationCandidate) -> Self {
@@ -179,7 +160,8 @@ impl InlineDocument {
 
 struct InlineParagraphMeasurement {
     truncate_width: Option<Pixels>,
-    options: crate::TextLayoutOptions,
+    options: TextLayoutOptions,
+    white_space: WhiteSpace,
     bidi_scopes: Vec<InlineBidiScope>,
     document: Rc<InlineDocument>,
     layout: Arc<InlineLayout>,
@@ -256,13 +238,13 @@ impl InlineParagraphCollector<'_> {
 
     fn collect_paragraphs(&mut self, children: &[LayoutId]) {
         for &child in children {
-            self.collect_element(child);
+            self.collect_element(child, None);
         }
 
         self.finish_paragraph();
     }
 
-    fn collect_element(&mut self, layout_id: LayoutId) {
+    fn collect_element(&mut self, layout_id: LayoutId, parent_style: Option<&InlineBoxStyle>) {
         let Some((display, position)) = self.window.layout_display_and_position(layout_id) else {
             return;
         };
@@ -282,6 +264,7 @@ impl InlineParagraphCollector<'_> {
                 runs,
                 font_size,
                 line_height,
+                white_space,
             }) => {
                 self.frame_state.span_layout_ids.push(layout_id);
 
@@ -294,18 +277,22 @@ impl InlineParagraphCollector<'_> {
                     range: text_start..self.current_document.text.len(),
                     font_size: *font_size,
                     line_height: *line_height,
+                    white_space: Some(*white_space),
                 });
 
                 self.record_span_ranges(layout_id, text_start, box_start);
                 self.record_open_span_ranges(text_start, box_start);
             }
 
-            Some(InlineContent::Container { children }) if display == Display::Inline => {
+            Some(InlineContent::Container {
+                children,
+                box_style,
+            }) if display == Display::Inline => {
                 self.frame_state.span_layout_ids.push(layout_id);
                 self.open_span_layout_ids.push(layout_id);
 
                 for child in children {
-                    self.collect_element(*child);
+                    self.collect_element(*child, Some(box_style));
                 }
 
                 self.open_span_layout_ids.pop();
@@ -333,6 +320,7 @@ impl InlineParagraphCollector<'_> {
                     id: box_start as u64,
                     index: text_start,
                     size: bounds.size,
+                    parent_style: parent_style.cloned(),
                     vertical_align: self
                         .window
                         .layout_vertical_align(layout_id)
@@ -346,8 +334,8 @@ impl InlineParagraphCollector<'_> {
     }
 
     fn record_open_span_ranges(&mut self, text_start: usize, box_start: usize) {
-        for index in 0..self.open_span_layout_ids.len() {
-            self.record_span_ranges(self.open_span_layout_ids[index], text_start, box_start);
+        for idx in 0..self.open_span_layout_ids.len() {
+            self.record_span_ranges(self.open_span_layout_ids[idx], text_start, box_start);
         }
     }
 
@@ -382,20 +370,7 @@ impl InlineParagraphCollector<'_> {
         let measurement = Rc::new(RefCell::new(None));
 
         let text_style = self.text_style.clone();
-        let font_size = text_style.font_size.to_pixels(self.window.rem_size());
-        let line_height = self.window.pixel_snap(
-            text_style
-                .line_height
-                .to_pixels(font_size.into(), self.window.rem_size()),
-        );
-
-        let font_id = self.window.text_system().resolve_font(&text_style.font());
-
-        let text_metrics = InlineTextMetrics {
-            ascent: self.window.text_system().ascent(font_id, font_size),
-            descent: self.window.text_system().descent(font_id, font_size),
-            x_height: self.window.text_system().x_height(font_id, font_size),
-        };
+        let base_style = resolve_box_style(&text_style, self.window);
 
         let measured_document = document.clone();
         let measurement_cache = measurement.clone();
@@ -422,9 +397,10 @@ impl InlineParagraphCollector<'_> {
                     runs: &measured_document.runs,
                     text_styles: &measured_document.text_styles,
                     boxes: &measured_document.boxes,
-                    font_size,
-                    line_height,
-                    text_metrics,
+                    font_size: base_style.font_size,
+                    line_height: base_style.line_height,
+                    base_font: &base_style.font,
+                    white_space: text_style.white_space,
                     options,
                     bidi_scopes: &bidi_scopes,
                 };
@@ -432,7 +408,7 @@ impl InlineParagraphCollector<'_> {
                 // A known width already determines wrapping, and nowrap text keeps its natural
                 // width. When Taffy asks for min-content without a known width, measure the
                 // narrowest width that honors soft breaks, then use it to measure the height.
-                if text_style.white_space == WhiteSpace::Normal
+                if text_style.white_space.wraps()
                     && options.wrap_width.is_none()
                     && available_space.width == AvailableSpace::MinContent
                 {
@@ -453,20 +429,23 @@ impl InlineParagraphCollector<'_> {
                     measurement_cache.borrow().as_ref() as Option<&InlineParagraphMeasurement>
                     && measurement.truncate_width == truncation.width
                     && measurement.options == options
+                    && measurement.white_space == text_style.white_space
                     && measurement.bidi_scopes == bidi_scopes
                 {
                     return measurement.layout.size;
                 }
 
                 let (document, layout) =
-                    measured_document.layout(request, &truncation, window.text_system());
+                    measured_document.measure(request, &truncation, window.text_system());
 
                 let size = layout.size;
+
                 measurement_cache
                     .borrow_mut()
                     .replace(InlineParagraphMeasurement {
                         truncate_width: truncation.width,
                         options,
+                        white_space: text_style.white_space,
                         bidi_scopes,
                         document,
                         layout,

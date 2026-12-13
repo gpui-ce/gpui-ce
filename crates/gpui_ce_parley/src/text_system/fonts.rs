@@ -53,6 +53,20 @@ pub(super) fn family_names(context: &mut FontContext) -> Vec<String> {
     names
 }
 
+pub(super) fn font_attributes(font: &Font) -> Attributes {
+    let style = match font.style {
+        GpuiFontStyle::Normal => FontStyle::Normal,
+        GpuiFontStyle::Italic => FontStyle::Italic,
+        GpuiFontStyle::Oblique => FontStyle::Oblique(None),
+    };
+
+    Attributes::new(
+        FontWidth::from_percentage(font.width.0),
+        style,
+        FontWeight::new(font.weight.0),
+    )
+}
+
 /// Returns the first matching face for the ordered families and requested attributes.
 /// Returns `None` when Fontique cannot resolve a face.
 pub(super) fn resolve_face(
@@ -60,12 +74,6 @@ pub(super) fn resolve_face(
     families: &[FontFamilyName<'_>],
     font: &Font,
 ) -> Option<QueryFont> {
-    let style = match font.style {
-        GpuiFontStyle::Normal => FontStyle::Normal,
-        GpuiFontStyle::Italic => FontStyle::Italic,
-        GpuiFontStyle::Oblique => FontStyle::Oblique(None),
-    };
-
     let mut query = context.collection.query(&mut context.source_cache);
 
     query.set_families(families.iter().map(|family| match family {
@@ -73,11 +81,7 @@ pub(super) fn resolve_face(
         FontFamilyName::Generic(generic) => QueryFamily::Generic(*generic),
     }));
 
-    query.set_attributes(Attributes::new(
-        FontWidth::from_percentage(font.width.0),
-        style,
-        FontWeight::new(font.weight.0),
-    ));
+    query.set_attributes(font_attributes(font));
 
     query.first_available_font()
 }

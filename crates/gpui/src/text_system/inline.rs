@@ -1,4 +1,9 @@
-use crate::{Pixels, Point, ResolvedDirection, Size, TextLayoutOptions, TextRun, UnicodeBidi};
+#[cfg(any(test, feature = "test-support"))]
+use crate::VerticalAlign;
+use crate::{
+    Font, Pixels, Point, ResolvedDirection, Size, TextLayoutOptions, TextRun, UnicodeBidi,
+    WhiteSpace,
+};
 use std::ops::Range;
 
 /// A directional scope within an inline text document.
@@ -14,7 +19,7 @@ pub struct InlineBidiScope {
 }
 
 /// An atomic element inserted at a UTF-8 boundary in an inline document.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct InlineBoxRequest {
     /// Identifier returned with the positioned box.
     pub id: u64,
@@ -24,6 +29,38 @@ pub struct InlineBoxRequest {
     pub size: Size<Pixels>,
     /// Vertical alignment within the line containing this element.
     pub vertical_align: crate::VerticalAlign,
+    /// Resolved typography of the enclosing span, or the paragraph defaults.
+    pub parent_style: Option<InlineBoxStyle>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl InlineBoxRequest {
+    pub(crate) fn y_offset(
+        &self,
+        baseline: Pixels,
+        line_height: Pixels,
+        x_height: Pixels,
+    ) -> Pixels {
+        match self.vertical_align {
+            VerticalAlign::Baseline => baseline - self.size.height,
+            VerticalAlign::Middle => baseline - x_height / 2. - self.size.height / 2.,
+            VerticalAlign::Top => Pixels::ZERO,
+            VerticalAlign::Bottom => line_height - self.size.height,
+        }
+    }
+}
+
+/// Typography used to align a box inside a nested inline span.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct InlineBoxStyle {
+    /// Font used by the enclosing span.
+    pub font: Font,
+    /// Resolved font size.
+    pub font_size: Pixels,
+    /// Resolved line height.
+    pub line_height: Pixels,
+    /// Overrides the paragraph whitespace mode for the enclosing span.
+    pub white_space: Option<WhiteSpace>,
 }
 
 /// Resolved font size and line height for part of an inline document.
@@ -35,6 +72,8 @@ pub struct InlineTextStyle {
     pub font_size: Pixels,
     /// Absolute line height for this range.
     pub line_height: Pixels,
+    /// Overrides the paragraph whitespace mode within this range.
+    pub white_space: Option<WhiteSpace>,
 }
 
 /// Complete input for a document containing text and element boxes.
@@ -52,23 +91,49 @@ pub struct InlineLayoutRequest<'a> {
     pub font_size: Pixels,
     /// Requested height of an ordinary text row.
     pub line_height: Pixels,
-    /// Metrics for the inline container's base font.
-    pub text_metrics: InlineTextMetrics,
+    /// Font of the inline container, used for its line strut and box alignment.
+    pub base_font: &'a Font,
+    /// Default whitespace processing and soft wrapping for the paragraph.
+    pub white_space: WhiteSpace,
     /// Wrapping, alignment, and bidirectional layout options.
     pub options: TextLayoutOptions,
     /// Directional scopes established by nested inline elements.
     pub bidi_scopes: &'a [InlineBidiScope],
 }
 
-/// Font metrics that set the vertical extent of an inline line.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub struct InlineTextMetrics {
-    /// The distance from the baseline up to the top of the tallest glyphs.
-    pub ascent: Pixels,
-    /// The distance from the baseline down to the bottom of the lowest glyphs.
-    pub descent: Pixels,
-    /// The height of a lowercase `x` in the container's font.
-    pub x_height: Pixels,
+#[cfg(any(test, feature = "test-support"))]
+impl InlineLayoutRequest<'_> {
+    pub(crate) fn line_extents(
+        &self,
+        ascent: Pixels,
+        descent: Pixels,
+        x_height: Pixels,
+    ) -> (Pixels, Pixels) {
+        let half_leading = (self.line_height - ascent - descent) / 2.;
+        let mut top = -ascent - half_leading;
+        let mut bottom = descent + half_leading;
+        let mut top_height = Pixels::ZERO;
+        let mut bottom_height = Pixels::ZERO;
+
+        for inline_box in self.boxes {
+            let height = inline_box.size.height;
+
+            match inline_box.vertical_align {
+                VerticalAlign::Baseline => top = top.min(-height),
+                VerticalAlign::Middle => {
+                    top = top.min(-x_height / 2. - height / 2.);
+                    bottom = bottom.max(-x_height / 2. + height / 2.);
+                }
+                VerticalAlign::Top => top_height = top_height.max(height),
+                VerticalAlign::Bottom => bottom_height = bottom_height.max(height),
+            }
+        }
+
+        bottom = bottom.max(top + top_height);
+        top = top.min(bottom - bottom_height);
+
+        (top, bottom)
+    }
 }
 
 /// One row of an inline layout, positioned relative to the layout's origin.
