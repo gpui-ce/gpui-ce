@@ -1,13 +1,13 @@
 #[cfg(all(not(target_family = "wasm"), not(target_os = "macos")))]
 use gpui::HeadlessAppContext;
-#[cfg(target_os = "macos")]
-use gpui::VisualTestAppContext;
 #[cfg(target_family = "wasm")]
 use gpui::{App, ApplicationHandle, Bounds, WindowBounds, WindowOptions, size};
 use gpui::{
     Context, Div, FontWeight, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
     px, rgb, white,
 };
+#[cfg(target_os = "macos")]
+use gpui::{VisualTestAppContext, context::*};
 #[cfg(not(target_family = "wasm"))]
 use image::{Rgba, RgbaImage};
 use std::borrow::Cow;

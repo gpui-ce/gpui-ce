@@ -33,7 +33,7 @@ use std::{
 /// # Examples
 ///
 /// ```
-/// use gpui::{AppContext, TestApp};
+/// use gpui::{context::*, TestApp};
 ///
 /// let mut app = TestApp::new();
 /// let count = app.update(|cx| cx.new(|_| 0_usize));
@@ -270,7 +270,7 @@ impl AsyncApp {
     /// # Examples
     ///
     /// ```
-    /// use gpui::{AppContext, TestApp};
+    /// use gpui::{context::*, TestApp};
     ///
     /// let mut app = TestApp::new();
     /// let log = app.update(|cx| cx.new(|_| Vec::<&'static str>::new()));

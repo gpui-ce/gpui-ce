@@ -278,9 +278,9 @@ impl SvgRenderer {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::*;
+    /// # use gpui::{*, context::*};
     /// # use std::sync::Arc;
-    /// let renderer = SvgRenderer::new(Arc::new(AssetRegistry::default()));
+    /// let renderer = SvgRenderer::default();
     /// let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"></svg>"#;
     /// let image = renderer.render_single_frame(svg, 1.0).unwrap();
     ///

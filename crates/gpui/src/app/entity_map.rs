@@ -301,7 +301,7 @@ impl<T: 'static> EntityBuilder<T> {
 /// # Examples
 ///
 /// ```
-/// # use gpui::{AppContext, TestApp};
+/// # use gpui::{context::*, TestApp};
 /// # let mut app = TestApp::new();
 /// # app.update(|cx| {
 /// let number = cx.new(|_cx| 7_u32);
@@ -495,7 +495,7 @@ impl std::fmt::Debug for AnyEntity {
 /// # Examples
 ///
 /// ```
-/// # use gpui::{AppContext, Entity, TestApp};
+/// # use gpui::{context::*, Entity, TestApp};
 /// struct Counter {
 ///     count: usize,
 /// }
@@ -582,7 +582,7 @@ impl<T: 'static> Entity<T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// # let mut app = TestApp::new();
     /// # app.update(|cx| {
     /// let name = cx.new(|_cx| String::from("GPUI"));
@@ -626,7 +626,7 @@ impl<T: 'static> Entity<T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// struct Counter {
     ///     count: usize,
     /// }
@@ -673,7 +673,7 @@ impl<T: 'static> Entity<T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// # let mut app = TestApp::new();
     /// # app.update(|cx| {
     /// let name = cx.new(|_cx| String::from("draft"));
@@ -830,7 +830,7 @@ impl AnyWeakEntity {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// # struct Document;
     /// # let mut app = TestApp::new();
     /// let document = app.update(|cx| cx.new(|_cx| Document));
@@ -1008,7 +1008,7 @@ impl<T: 'static> WeakEntity<T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// struct Counter {
     ///     count: usize,
     /// }

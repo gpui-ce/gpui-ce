@@ -29,7 +29,7 @@ use std::{
 /// # Examples
 ///
 /// ```
-/// # use gpui::{AppContext, Context, TestApp};
+/// # use gpui::{context::*, Context, TestApp};
 /// struct Clock {
 ///     ticks: u64,
 /// }
@@ -109,7 +109,7 @@ impl<'a, T: 'static> Context<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, Context, TestApp};
+    /// # use gpui::{context::*, Context, TestApp};
     /// struct Counter {
     ///     count: usize,
     /// }
@@ -190,7 +190,7 @@ impl<'a, T: 'static> Context<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, Context, EventEmitter, TestApp};
+    /// # use gpui::{context::*, Context, EventEmitter, TestApp};
     /// struct Downloader;
     ///
     /// enum DownloadEvent {
@@ -391,7 +391,7 @@ impl<'a, T: 'static> Context<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, Context, TestApp};
+    /// # use gpui::{context::*, Context, TestApp};
     /// struct Counter {
     ///     count: usize,
     /// }
@@ -430,7 +430,7 @@ impl<'a, T: 'static> Context<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, Context, TestApp};
+    /// # use gpui::{context::*, Context, TestApp};
     /// struct Search {
     ///     results: Vec<String>,
     /// }
@@ -1109,7 +1109,7 @@ impl<T> Context<'_, T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, Context, EventEmitter, TestApp};
+    /// # use gpui::{context::*, Context, EventEmitter, TestApp};
     /// struct Button;
     ///
     /// struct Clicked {

@@ -858,7 +858,7 @@ enum PlatformOwnedDragState {
 /// # Examples
 ///
 /// ```
-/// # use gpui::{AppContext, TestApp};
+/// # use gpui::{context::*, TestApp};
 /// let mut app = TestApp::new();
 /// let count = app.update(|cx| cx.new(|_| 1));
 /// app.read(|cx| assert_eq!(*count.read(cx), 1));
@@ -1323,7 +1323,7 @@ impl App {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// # use std::{cell::Cell, rc::Rc};
     /// # let mut app = TestApp::new();
     /// let seen = Rc::new(Cell::new(0));
@@ -1442,7 +1442,7 @@ impl App {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, EventEmitter, TestApp};
+    /// # use gpui::{context::*, EventEmitter, TestApp};
     /// # use std::{cell::Cell, rc::Rc};
     /// struct Counter;
     /// struct Incremented(usize);
@@ -2432,7 +2432,7 @@ impl App {
     /// The callback runs once the outermost update returns.
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// let mut app = TestApp::new();
     /// let count = app.update(|cx| cx.new(|_| 0));
     /// app.update(|cx| {

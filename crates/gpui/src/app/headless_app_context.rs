@@ -34,7 +34,7 @@ use std::{rc::Rc, sync::Arc, time::Duration};
 /// ```
 /// use std::sync::Arc;
 ///
-/// use gpui::{AppContext, HeadlessAppContext, TestTextSystem};
+/// use gpui::{context::*, HeadlessAppContext, TestTextSystem};
 ///
 /// let mut cx = HeadlessAppContext::new(Arc::new(TestTextSystem));
 /// let count = cx.new(|_| 1usize);
