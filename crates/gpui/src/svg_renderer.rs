@@ -306,7 +306,7 @@ impl SvgRenderer {
         let mut bytes = bytes.map(|bytes| std::borrow::Cow::Borrowed(bytes));
         if bytes.is_none() {
             let entry = cx.get_asset(params.path.clone());
-            bytes = entry.map(|entry| entry.load()).flatten();
+            bytes = entry.and_then(|entry| entry.load());
         }
         let Some(bytes) = bytes else { return Ok(None) };
         let bytes = bytes.as_ref();

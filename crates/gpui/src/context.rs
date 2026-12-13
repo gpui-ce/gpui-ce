@@ -324,7 +324,7 @@ pub trait AppContextGlobal {
         use palette::IntoColor;
         let mut iter = self.iter_globals::<palette::Hsla>(id);
         let entity_color = iter.next()?;
-        let hsla = self.read_entity(&entity_color, |color, _| color.clone());
+        let hsla = self.read_entity(&entity_color, |color, _| *color);
         Some(hsla.into_color())
     }
 
