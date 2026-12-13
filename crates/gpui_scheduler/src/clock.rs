@@ -2,6 +2,12 @@ use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use std::time::Duration;
 
+/// The monotonic clock reading for the current platform.
+///
+/// `std::time::Instant::now` panics on `wasm32`, so web targets use `web_time` instead.
+#[cfg(not(target_family = "wasm"))]
+pub use std::time::Instant;
+#[cfg(target_family = "wasm")]
 pub use web_time::Instant;
 
 pub trait Clock {
