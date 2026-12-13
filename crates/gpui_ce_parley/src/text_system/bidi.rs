@@ -1,3 +1,4 @@
+use crate::text_system::native_layout::ParleyLayout;
 use anyhow::{Result, bail};
 use gpui::{
     Bounds, CaretAffinity, CaretMovement, CaretPosition, InlineBidiScope, InlineBoxRequest,
@@ -5,7 +6,7 @@ use gpui::{
     ResolvedDirection, Size, TextBoundary as Boundary, TextDirection as Direction, TextMovement,
     TextRangeExt, TextRun, TextSelectionKind, UnicodeBidi, VisualDirection,
 };
-use std::{cmp::Reverse, ops::Range, sync::Arc};
+use std::{cmp::Reverse, ops::Range};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct SourceMap {
@@ -91,16 +92,11 @@ impl SourceMap {
 pub(super) struct SourceMappedLayout {
     source_len: usize,
     map: SourceMap,
-    inner: Arc<dyn PlatformTextLayout>,
+    inner: ParleyLayout,
 }
 
 impl SourceMappedLayout {
-    pub(super) fn new(
-        source_len: usize,
-        map: SourceMap,
-        inner: Arc<dyn PlatformTextLayout>,
-    ) -> Self {
-
+    pub(super) fn new(source_len: usize, map: SourceMap, inner: ParleyLayout) -> Self {
         Self {
             source_len,
             map,

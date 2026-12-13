@@ -630,13 +630,8 @@ impl ParleyTextSystem {
         let platform_layout: Arc<dyn PlatformTextLayout> = Arc::new(SourceMappedLayout::new(
             source_text_len,
             prepared.map,
-            Arc::new(ParleyLayout::new(
-                layout,
-                paragraph_text,
-                inline_lines.clone(),
-            )),
+            ParleyLayout::new(layout, paragraph_text, inline_lines.clone()),
         ));
-
         let line_layout = LineLayout {
             font_size,
             width,
