@@ -1,6 +1,6 @@
 use crate::{
     Action, AnyView, AnyWindowHandle, App, AppCell, AppContext, AssetSource, BackgroundExecutor,
-    Bounds, ClipboardItem, Entity, ForegroundExecutor, Global, InputEvent, Keystroke, Modifiers,
+    Bounds, ClipboardItem, Entity, ForegroundExecutor, InputEvent, Keystroke, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Platform, Point, Render,
     Result, Size, Task, TestDispatcher, TextSystem, VisualTestPlatform, Window, WindowBounds,
     WindowHandle, WindowOptions, app::GpuiMode,
@@ -211,7 +211,8 @@ impl VisualTestAppContext {
     }
 
     /// Returns whether a global of type `G` is set.
-    pub fn has_global<G: Global>(&self) -> bool {
+    #[allow(deprecated)]
+    pub fn has_global<G: crate::Global>(&self) -> bool {
         let app = self.app.borrow();
         app.has_global::<G>()
     }
@@ -221,13 +222,15 @@ impl VisualTestAppContext {
     /// # Panics
     ///
     /// Panics if no global of type `G` is set.
-    pub fn read_global<G: Global, R>(&self, f: impl FnOnce(&G, &App) -> R) -> R {
+    #[allow(deprecated)]
+    pub fn read_global<G: crate::Global, R>(&self, f: impl FnOnce(&G, &App) -> R) -> R {
         let app = self.app.borrow();
         f(app.global::<G>(), &app)
     }
 
     /// Sets the global of type `G`, replacing any previous value.
-    pub fn set_global<G: Global>(&mut self, global: G) {
+    #[allow(deprecated)]
+    pub fn set_global<G: crate::Global>(&mut self, global: G) {
         let mut app = self.app.borrow_mut();
         app.set_global(global);
     }
@@ -237,7 +240,11 @@ impl VisualTestAppContext {
     /// # Panics
     ///
     /// Panics if no global of type `G` is set.
-    pub fn update_global<G: Global, R>(&mut self, f: impl FnOnce(&mut G, &mut App) -> R) -> R {
+    #[allow(deprecated)]
+    pub fn update_global<G: crate::Global, R>(
+        &mut self,
+        f: impl FnOnce(&mut G, &mut App) -> R,
+    ) -> R {
         let mut lock = self.app.borrow_mut();
         lock.update(|cx| {
             let mut global = cx.lease_global::<G>();

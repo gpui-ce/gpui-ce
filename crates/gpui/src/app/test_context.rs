@@ -1,12 +1,12 @@
 use crate::{
     Action, AnyWindowHandle, App, AppCell, AsEntityId, AssetRegistry, AsyncApp, AvailableSpace,
-    BackgroundExecutor, BorrowAppContext, Bounds, Capslock, ClipboardItem, DrawPhase, Drawable,
-    Element, Empty, EntityId, EventEmitter, ForegroundExecutor, Global, InputEvent, Keystroke,
-    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Platform, Point, Render, Result, SharedString, Size, SystemNotification,
-    SystemNotificationResponse, Task, TestDispatcher, TestPlatform, TestScreenCaptureSource,
-    TestWindow, TextSystem, VisualContext, Window, WindowBounds, WindowHandle, WindowOptions,
-    app::GpuiMode, context::*, window::ElementArenaScope,
+    BackgroundExecutor, Bounds, Capslock, ClipboardItem, DrawPhase, Drawable, Element, Empty,
+    EventEmitter, ForegroundExecutor, InputEvent, Keystroke, Modifiers, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Platform, Point, Render,
+    Result, SharedString, Size, SystemNotification, SystemNotificationResponse, Task,
+    TestDispatcher, TestPlatform, TestScreenCaptureSource, TestWindow, TextSystem, VisualContext,
+    Window, WindowBounds, WindowHandle, WindowOptions, app::GpuiMode, context::*,
+    window::ElementArenaScope,
 };
 use anyhow::{anyhow, bail};
 use futures::{Stream, StreamExt, channel::oneshot};
@@ -432,7 +432,8 @@ impl TestAppContext {
     }
 
     /// Returns whether a global of type `G` is set.
-    pub fn has_global<G: Global>(&self) -> bool {
+    #[allow(deprecated)]
+    pub fn has_global<G: crate::Global>(&self) -> bool {
         let app = self.app.borrow();
         app.has_global::<G>()
     }
@@ -442,19 +443,25 @@ impl TestAppContext {
     /// # Panics
     ///
     /// Panics if no global of type `G` is set. Use [`TestAppContext::try_read_global`] when it might not be.
-    pub fn read_global<G: Global, R>(&self, read: impl FnOnce(&G, &App) -> R) -> R {
+    #[allow(deprecated)]
+    pub fn read_global<G: crate::Global, R>(&self, read: impl FnOnce(&G, &App) -> R) -> R {
         let app = self.app.borrow();
         read(app.global(), &app)
     }
 
     /// Runs `read` with the global of type `G` if it is set, and returns `None` otherwise.
-    pub fn try_read_global<G: Global, R>(&self, read: impl FnOnce(&G, &App) -> R) -> Option<R> {
+    #[allow(deprecated)]
+    pub fn try_read_global<G: crate::Global, R>(
+        &self,
+        read: impl FnOnce(&G, &App) -> R,
+    ) -> Option<R> {
         let lock = self.app.borrow();
         Some(read(lock.try_global()?, &lock))
     }
 
     /// Sets the global of type `G`, replacing any previous value.
-    pub fn set_global<G: Global>(&mut self, global: G) {
+    #[allow(deprecated)]
+    pub fn set_global<G: crate::Global>(&mut self, global: G) {
         let mut lock = self.app.borrow_mut();
         lock.update(|cx| cx.set_global(global))
     }
@@ -464,7 +471,12 @@ impl TestAppContext {
     /// # Panics
     ///
     /// Panics if no global of type `G` is set.
-    pub fn update_global<G: Global, R>(&mut self, update: impl FnOnce(&mut G, &mut App) -> R) -> R {
+    #[allow(deprecated)]
+    pub fn update_global<G: crate::Global, R>(
+        &mut self,
+        update: impl FnOnce(&mut G, &mut App) -> R,
+    ) -> R {
+        use crate::BorrowAppContext;
         let mut lock = self.app.borrow_mut();
         lock.update(|cx| cx.update_global(update))
     }

@@ -5130,8 +5130,6 @@ fn handle_tooltip_check_visible_and_update(
 #[derive(Default)]
 pub(crate) struct GroupHitboxes(HashMap<SharedString, SmallVec<[HitboxId; 1]>>);
 
-impl crate::Global for GroupHitboxes {}
-
 impl GroupHitboxes {
     pub fn get(name: &SharedString, cx: &mut App) -> Option<HitboxId> {
         let entity = cx.get_global_or_insert_default::<Self>();

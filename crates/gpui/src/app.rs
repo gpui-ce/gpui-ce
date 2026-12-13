@@ -512,8 +512,6 @@ pub struct SystemWindowTabController {
     tab_groups: FxHashMap<usize, Vec<SystemWindowTab>>,
 }
 
-impl crate::Global for SystemWindowTabController {}
-
 impl SystemWindowTabController {
     /// Creates an empty controller with no tab groups and tabs hidden.
     pub fn new() -> Self {
@@ -525,7 +523,8 @@ impl SystemWindowTabController {
 
     /// Sets the global [`SystemWindowTabController`] to a new, empty controller.
     pub fn init(cx: &mut App) {
-        cx.set_global(SystemWindowTabController::new());
+        let entity = cx.new(|_| SystemWindowTabController::new());
+        cx.insert_global_by_type(entity);
     }
 
     /// Returns every tab group, keyed by group ID.
@@ -539,7 +538,9 @@ impl SystemWindowTabController {
     /// The window chosen is the most recently active tab in that group. Returns `None`
     /// if `id` is not in a group.
     pub fn get_next_tab_group_window(cx: &mut App, id: WindowId) -> Option<&AnyWindowHandle> {
-        let controller = cx.global::<SystemWindowTabController>();
+        let controller = cx
+            .get_global_by_type::<SystemWindowTabController>()?
+            .read(cx);
         let current_group = controller
             .tab_groups
             .iter()
@@ -568,7 +569,9 @@ impl SystemWindowTabController {
     /// The window chosen is the most recently active tab in that group. Returns `None`
     /// if `id` is not in a group.
     pub fn get_prev_tab_group_window(cx: &mut App, id: WindowId) -> Option<&AnyWindowHandle> {
-        let controller = cx.global::<SystemWindowTabController>();
+        let controller = cx
+            .get_global_by_type::<SystemWindowTabController>()?
+            .read(cx);
         let current_group = controller
             .tab_groups
             .iter()
@@ -604,10 +607,12 @@ impl SystemWindowTabController {
 
     /// Sets tab visibility to `visible`, but only if it has not been set yet.
     pub fn init_visible(cx: &mut App, visible: bool) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        if controller.visible.is_none() {
-            controller.visible = Some(visible);
-        }
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        controller.update(cx, |controller, _| {
+            if controller.visible.is_none() {
+                controller.visible = Some(visible);
+            }
+        });
     }
 
     /// Returns whether window tabs are shown. Defaults to `false` until set.
@@ -617,14 +622,14 @@ impl SystemWindowTabController {
 
     /// Shows or hides window tabs.
     pub fn set_visible(cx: &mut App, visible: bool) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        controller.visible = Some(visible);
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        controller.as_mut(cx).visible = Some(visible);
     }
 
     /// Records that the window `id` is now the active tab, for ordering tab groups.
     pub fn update_last_active(cx: &mut App, id: WindowId) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        for windows in controller.tab_groups.values_mut() {
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        for windows in controller.as_mut(cx).tab_groups.values_mut() {
             for tab in windows.iter_mut() {
                 if tab.id == id {
                     tab.last_active_at = Instant::now();
@@ -637,8 +642,8 @@ impl SystemWindowTabController {
     ///
     /// Does nothing if `ix` is out of range or the tab is already there.
     pub fn update_tab_position(cx: &mut App, id: WindowId, ix: usize) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        for (_, windows) in controller.tab_groups.iter_mut() {
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        for (_, windows) in controller.as_mut(cx).tab_groups.iter_mut() {
             if let Some(current_pos) = windows.iter().position(|tab| tab.id == id) {
                 if ix < windows.len() && current_pos != ix {
                     let window_tab = windows.remove(current_pos);
@@ -651,8 +656,10 @@ impl SystemWindowTabController {
 
     /// Sets the title of the tab for window `id`. Does nothing if the title is unchanged.
     pub fn update_tab_title(cx: &mut App, id: WindowId, title: SharedString) {
-        let controller = cx.global::<SystemWindowTabController>();
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+
         let tab = controller
+            .read(cx)
             .tab_groups
             .values()
             .flat_map(|windows| windows.iter())
@@ -662,8 +669,7 @@ impl SystemWindowTabController {
             return;
         }
 
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        for windows in controller.tab_groups.values_mut() {
+        for windows in controller.as_mut(cx).tab_groups.values_mut() {
             for tab in windows.iter_mut() {
                 if tab.id == id {
                     tab.title = title;
@@ -678,7 +684,8 @@ impl SystemWindowTabController {
     /// If no existing group holds exactly the other tabs, `tabs` becomes a new group.
     /// Does nothing if `tabs` does not contain `id`.
     pub fn add_tab(cx: &mut App, id: WindowId, tabs: Vec<SystemWindowTab>) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        let mut controller = controller.as_mut(cx);
         let Some(tab) = tabs.iter().find(|tab| tab.id == id).cloned() else {
             return;
         };
@@ -713,7 +720,8 @@ impl SystemWindowTabController {
     ///
     /// A group that becomes empty is removed. Returns `None` if `id` is in no group.
     pub fn remove_tab(cx: &mut App, id: WindowId) -> Option<SystemWindowTab> {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        let mut controller = controller.as_mut(cx);
         let mut removed_tab = None;
 
         controller.tab_groups.retain(|_, tabs| {
@@ -729,7 +737,9 @@ impl SystemWindowTabController {
     /// Moves the tab for window `id` out of its group into a new group of its own.
     pub fn move_tab_to_new_window(cx: &mut App, id: WindowId) {
         let mut removed_tab = Self::remove_tab(cx, id);
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
+
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        let mut controller = controller.as_mut(cx);
 
         if let Some(tab) = removed_tab {
             let new_group_id = controller.tab_groups.keys().max().map_or(0, |k| k + 1);
@@ -739,7 +749,8 @@ impl SystemWindowTabController {
 
     /// Merges every tab group into one group, starting with the group that holds `id`.
     pub fn merge_all_windows(cx: &mut App, id: WindowId) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        let mut controller = controller.as_mut(cx);
         let Some(initial_tabs) = controller.tabs(id) else {
             return;
         };
@@ -757,34 +768,40 @@ impl SystemWindowTabController {
 
     /// Activates the tab after window `id`'s tab in its group, wrapping around at the end.
     pub fn select_next_tab(cx: &mut App, id: WindowId) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        let Some(tabs) = controller.tabs(id) else {
-            return;
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        let next_tab_handle = {
+            let mut controller = controller.as_mut(cx);
+            let Some(tabs) = controller.tabs(id) else {
+                return;
+            };
+            let current_index = tabs.iter().position(|tab| tab.id == id).unwrap();
+            let next_index = (current_index + 1) % tabs.len();
+            tabs[next_index].handle
         };
 
-        let current_index = tabs.iter().position(|tab| tab.id == id).unwrap();
-        let next_index = (current_index + 1) % tabs.len();
-
-        let _ = &tabs[next_index].handle.update(cx, |_, window, _| {
+        let _ = &next_tab_handle.update(cx, |_, window, _| {
             window.activate();
         });
     }
 
     /// Activates the tab before window `id`'s tab in its group, wrapping around at the start.
     pub fn select_previous_tab(cx: &mut App, id: WindowId) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        let Some(tabs) = controller.tabs(id) else {
-            return;
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        let next_tab_handle = {
+            let mut controller = controller.as_mut(cx);
+            let Some(tabs) = controller.tabs(id) else {
+                return;
+            };
+            let current_index = tabs.iter().position(|tab| tab.id == id).unwrap();
+            let previous_index = if current_index == 0 {
+                tabs.len() - 1
+            } else {
+                current_index - 1
+            };
+            tabs[previous_index].handle
         };
 
-        let current_index = tabs.iter().position(|tab| tab.id == id).unwrap();
-        let previous_index = if current_index == 0 {
-            tabs.len() - 1
-        } else {
-            current_index - 1
-        };
-
-        let _ = &tabs[previous_index].handle.update(cx, |_, window, _| {
+        let _ = &next_tab_handle.update(cx, |_, window, _| {
             window.activate();
         });
     }
@@ -4014,7 +4031,9 @@ mod test {
                 vec![SystemWindowTab::new("New window".into(), windows[3].into())],
             );
 
-            let controller = cx.global::<SystemWindowTabController>();
+            let controller = cx
+                .get_global_or_insert_default::<SystemWindowTabController>()
+                .read(cx);
             assert_eq!(controller.tab_groups.len(), 3);
             for window in &windows[1..] {
                 assert_eq!(controller.tabs(window.window_id()).unwrap().len(), 1);

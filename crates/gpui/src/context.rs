@@ -1,8 +1,7 @@
 //! Module containing various [`AppContext`] subdomain traits for common accessors of [`App`].
 use crate::{
     AnyEntity, AnyHash, AnyView, AnyWindowHandle, App, AsEntityId, AssetEntry, Context, Entity,
-    EntityBuilder, EntityId, EventEmitter, Global, GpuiBorrow, Reservation, Result, Window,
-    WindowHandle,
+    EntityBuilder, EntityId, EventEmitter, GpuiBorrow, Reservation, Result, Window, WindowHandle,
     app_borrow::{BorrowApp, BorrowAppMut, UpgradeApp},
 };
 use gpui_shared_string::SharedString;
@@ -325,7 +324,7 @@ pub trait AppContextGlobal {
         use palette::IntoColor;
         let mut iter = self.iter_globals::<palette::Hsla>(id);
         let entity_color = iter.next()?;
-        let hsla = self.read_entity(&entity_color, |color, _| color.clone());
+        let hsla = self.read_entity(&entity_color, |color, _| *color);
         Some(hsla.into_color())
     }
 
