@@ -39,6 +39,7 @@ jobs:
             if echo "$GITHUB_REF" | grep -q "^refs/heads/test-"; then
               echo "this is a test branch, all CI will be tested"
               echo "run_tests=true" >> "$GITHUB_OUTPUT"
+              echo "run_style=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           else
@@ -140,7 +141,7 @@ jobs:
 
   # MSRV
   msrv:
-    if: github.event_name == 'pull_request' && needs.orchestrate.outputs.run_style == 'true'
+    if: needs.orchestrate.outputs.run_style == 'true'
     needs: [orchestrate]
     runs-on: ubuntu-latest
     steps:
