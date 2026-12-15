@@ -23,6 +23,8 @@ pub mod context;
 mod debug_overlay;
 mod element;
 mod elements;
+#[cfg(feature = "embedded-assets")]
+pub mod embed;
 mod executor;
 mod geometry;
 mod gestures;

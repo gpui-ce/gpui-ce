@@ -274,6 +274,7 @@ impl AssetRegistry {
     /// that folder. Pass the iterator to [`AssetRegistry::extend`]. This needs the
     /// `embedded-assets` feature of gpui, which also brings in the `rust-embed` crate.
     #[cfg(feature = "embedded-assets")]
+    #[deprecated(note = "use crate::embed::iter_assets")]
     pub fn iter_embed<T: rust_embed::RustEmbed>()
     -> impl Iterator<Item = (Cow<'static, str>, AssetEntry)> + 'static {
         T::iter().filter_map(|path| {
