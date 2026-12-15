@@ -210,7 +210,7 @@ jobs:
       - run: just test --features gpui_ce_wgpu/test-support
       - run: just test-doc
       - name: Test Parley rendering invariants
-        run: GPUI_RUN_RENDERING_TESTS=1 cargo test -p gpui_ce_platform --test parley_render
+        run: GPUI_RUN_RENDERING_TESTS=1 cargo test -p gpui_ce_platform -F test-support --test parley_render
 
   # Windows build + test
   test-windows:
@@ -227,7 +227,7 @@ jobs:
       - run: just test
       - run: just test-doc
       - name: Test Parley rendering invariants
-        run: $env:GPUI_RUN_RENDERING_TESTS=1; cargo test -p gpui_ce_platform --test parley_render
+        run: $env:GPUI_RUN_RENDERING_TESTS=1; cargo test -p gpui_ce_platform -F test-support --test parley_render
 
   # Examples
   check-examples:

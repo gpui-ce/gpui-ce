@@ -31,6 +31,7 @@ wgpu-surfaces = []
 test-support = [
   "leak-detection",
   "collections/test-support",
+  "scheduler/test-support",
   "wayland",
   "x11",
   "proptest",
