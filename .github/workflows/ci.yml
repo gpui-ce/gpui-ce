@@ -34,11 +34,21 @@ jobs:
         run: |
           if [ -z "$GITHUB_BASE_REF" ]; then
             COMPARE_REV="$(git rev-parse HEAD~1)"
+            echo "Branch: $GITHUB_REF"
+            # auto-run tests if branch is "test-*"
+            if echo "$GITHUB_REF" | grep -q "^refs/heads/test-"; then
+              echo "this is a test branch, all CI will be tested"
+              echo "run_tests=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           else
             git fetch --update-head-ok origin "$GITHUB_BASE_REF" --depth=350 || true
             COMPARE_REV="$(git merge-base "origin/${GITHUB_BASE_REF}" HEAD)"
           fi
           CHANGED_FILES="$(git diff --name-only "$COMPARE_REV" "$GITHUB_SHA")"
+
+          echo "Changed Files:"
+          echo $CHANGED_FILES
 
           check_pattern() {
             local name="$1" pattern="$2" invert="${3:-false}"
