@@ -6,6 +6,8 @@ license = "Apache-2.0"
 publish = true
 description = "Blessed hash collections used by gpui-ce (vendored from Zed)."
 repository = "https://github.com/gpui-ce/gpui-ce"
+# 1.100 stabilized allocator api, used by any.rs
+rust-version = "1.100"
 
 [lib]
 name = "collections"
