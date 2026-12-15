@@ -11,6 +11,9 @@ name = "media"
 path = "src/media.rs"
 doctest = false
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow = "1.0.86"
 

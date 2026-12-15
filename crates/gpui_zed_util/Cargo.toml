@@ -12,6 +12,9 @@ name = "util"
 path = "src/util.rs"
 doctest = true
 
+[lints]
+workspace = true
+
 [features]
 test-support = ["dep:rand", "path/test-support"]
 # Embed `fs_embed!` assets at compile time even in debug builds.

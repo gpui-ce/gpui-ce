@@ -12,6 +12,9 @@ name = "collections"
 path = "src/collections.rs"
 doctest = false
 
+[lints]
+workspace = true
+
 [features]
 test-support = []
 

@@ -12,6 +12,9 @@ path = "src/derive_refineable.rs"
 proc-macro = true
 doctest = false
 
+[lints]
+workspace = true
+
 [dependencies]
 proc-macro2 = "1.0.101"
 quote = "1.0.41"

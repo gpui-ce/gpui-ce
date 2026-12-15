@@ -11,6 +11,9 @@ name = "scheduler"
 path = "src/scheduler.rs"
 doctest = false
 
+[lints]
+workspace = true
+
 [features]
 test-support = []
 # Allows `spawn_dedicated` to create real threads on wasm targets by spawning
