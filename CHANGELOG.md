@@ -16,6 +16,7 @@ Items are sorted by issue or pull request number.
 
 - MSRV bumped from `1.95.0` to `1.100.0`
 - `ParleyTextSystem::new` replaces `new_with_rasterizer`. It takes only a glyph rasterizer, and starts with an empty font catalog. Use `.with_system_fonts()` or `.add_fonts(...)` to load fonts, `.with_system_fallback_family(...)` to set the `.SystemUIFont` fallback, and `.with_fallback_families(...)` to configure general fallbacks. [#399](https://github.com/gpui-ce/gpui-ce/pull/399), [#400](https://github.com/gpui-ce/gpui-ce/pull/400)
+- `gpui::ElementClickedState` and `gpui::ElementHoverState` have been changed from `struct { group: bool, element: bool }` to a `HashSet<StyleScope>` [#458](https://github.com/gpui-ce/gpui-ce/pull/458)
 
 ### Additions
 
@@ -23,6 +24,8 @@ Items are sorted by issue or pull request number.
 - Updated Parley from `0.11` to `0.12.0` and Fontique from `0.11.1` to `0.12.0`. [#389](https://github.com/gpui-ce/gpui-ce/pull/389)
 - Moved `GlyphRasterizer`, `RasterFace`, `FontDataBlob`, `FontVariation`, `FontSynthesis`, and `ColorGlyphKind` from `gpui_parley` to `gpui`. [#399](https://github.com/gpui-ce/gpui-ce/pull/399)
 - Moved `SwashGlyphRasterizer` from `gpui_parley` to `gpui_render`, behind a new `swash` feature. [#399](https://github.com/gpui-ce/gpui-ce/pull/399)
+- `Styled::[group_]hover_style` & `Styled::[group_]active_style` methods now accept multiple refinements of the same scope, which are applied in the order they are pushed/authored. [#459](https://github.com/gpui-ce/gpui-ce/pull/459)
+  - Added `Style::[hover/active]_style_scoped` which takes a `StyleScope` key. This is the new underlying implementation of the existing api.
 
 ### Removals
 

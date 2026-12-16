@@ -460,6 +460,27 @@ pub enum LayoutDirection {
     Auto,
 }
 
+/// Named enum for scoping style changes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum StyleScope {
+    /// The style will only be applied for this element.
+    None,
+    /// The style will be applied when an ancestor (or self) assigned the same group is triggered.
+    Group(SharedString),
+}
+impl StyleScope {
+    pub(crate) fn as_hitbox(
+        &self,
+        hitbox: Option<&crate::Hitbox>,
+        cx: &mut App,
+    ) -> Option<crate::HitboxId> {
+        match self {
+            StyleScope::None => hitbox.map(|hitbox| hitbox.id),
+            StyleScope::Group(group_id) => crate::GroupHitboxes::get(group_id, cx),
+        }
+    }
+}
+
 /// An element direction after inheritance and automatic detection have been resolved.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
