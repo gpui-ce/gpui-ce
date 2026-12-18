@@ -73,7 +73,7 @@ path = { package = "gpui_ce_path", version = "0.4.0", path = "../gpui_path", fea
 ] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-walkdir = "3.0"
+walkdir = "3.1"
 
 [lints]
 workspace = true
