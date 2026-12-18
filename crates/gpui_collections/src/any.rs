@@ -82,6 +82,25 @@ impl std::ops::Deref for GenericId {
         self.0.as_any()
     }
 }
+// A map keyed by `GenericId` can be read with a borrowed `&dyn AnyHash`, so a
+// lookup does not box its key. These impls must agree with `GenericId`'s.
+impl std::borrow::Borrow<dyn AnyHash> for GenericId {
+    fn borrow(&self) -> &dyn AnyHash {
+        &*self.0
+    }
+}
+impl Hash for dyn AnyHash {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.as_hash())
+    }
+}
+impl PartialEq for dyn AnyHash {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_any().type_id() == other.as_any().type_id() && self.eq_any(other)
+    }
+}
+impl Eq for dyn AnyHash {}
+
 impl Hash for GenericId {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         state.write_u64(self.0.as_hash())
@@ -112,6 +131,22 @@ impl std::fmt::Debug for GenericId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_borrowed_key_finds_the_boxed_one() {
+        let mut map = std::collections::HashMap::new();
+        map.insert(GenericId::new(TypeId::of::<String>()), "type");
+        map.insert(GenericId::new(String::from("name")), "string");
+
+        let type_id = TypeId::of::<String>();
+        assert_eq!(map.get(&type_id as &dyn AnyHash), Some(&"type"));
+        assert_eq!(
+            map.get(&String::from("name") as &dyn AnyHash),
+            Some(&"string")
+        );
+        assert_eq!(map.get(&TypeId::of::<u8>() as &dyn AnyHash), None);
+        assert_eq!(map.get(&String::from("other") as &dyn AnyHash), None);
+    }
 
     #[test]
     fn test_type_ids() {

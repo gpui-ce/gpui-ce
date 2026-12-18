@@ -3687,8 +3687,16 @@ impl App {
     /// Tries to find the global stored by the type id of `T`, returning an immutable borrow of the value at the entity.
     #[track_caller]
     pub fn try_read_global<T: 'static>(&self) -> Option<&T> {
-        let entity = self.iter_globals(TypeId::of::<T>()).next()?;
-        Some(entity.read(self))
+        // Borrowed key and handle: reads run per element per frame, so they
+        // neither box the key nor touch the handle's reference count.
+        let type_id = TypeId::of::<T>();
+        let key: &dyn AnyHash = &type_id;
+        let entity = self
+            .globals_by_id
+            .get(key)?
+            .iter()
+            .find(|entity| entity.entity_type == type_id)?;
+        Some(self.entities.read_any(entity))
     }
 
     /// Tries to find the global stored by the type id of `T`, returning a mutable borrow of the value at the entity.
@@ -3980,6 +3988,26 @@ mod test {
         rc::Rc,
         sync::Arc,
     };
+
+    #[crate::test]
+    fn try_read_global_finds_the_global_stored_by_type(cx: &mut TestAppContext) {
+        #[derive(Default)]
+        struct Counter(u64);
+        struct Other;
+        cx.update(|cx| {
+            assert!(cx.try_read_global::<Counter>().is_none());
+            let other = cx.new(|_| Other);
+            cx.insert_global_by_type(other);
+            assert!(cx.try_read_global::<Counter>().is_none());
+
+            let counter = cx.get_global_or_insert_default::<Counter>();
+            counter.update(cx, |counter, _| counter.0 = 7);
+            assert_eq!(
+                cx.try_read_global::<Counter>().map(|counter| counter.0),
+                Some(7)
+            );
+        });
+    }
 
     #[crate::test]
     fn has_globals_of_is_false_once_a_group_is_emptied(cx: &mut TestAppContext) {

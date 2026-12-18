@@ -173,6 +173,12 @@ impl EntityMap {
     }
 
     pub fn read<T: 'static>(&self, entity: &Entity<T>) -> &T {
+        self.read_any(entity)
+    }
+
+    /// Reads the `T` behind a type-erased handle, without cloning the handle.
+    /// The caller has checked that `entity` holds a `T`.
+    pub(crate) fn read_any<T: 'static>(&self, entity: &AnyEntity) -> &T {
         self.assert_valid_context(entity);
         let mut accessed_entities = self.accessed_entities.borrow_mut();
         accessed_entities.insert(entity.entity_id);
