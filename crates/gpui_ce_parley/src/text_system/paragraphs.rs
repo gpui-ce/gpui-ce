@@ -176,6 +176,13 @@ impl PlatformTextLayout for ParleyDocumentLayout {
         self.size
     }
 
+    fn min_content_width(&self) -> Pixels {
+        self.paragraphs
+            .iter()
+            .map(|paragraph| paragraph.native.min_content_width())
+            .fold(Pixels::ZERO, Pixels::max)
+    }
+
     fn byte_index_from_pixel_point(
         &self,
         pixel_point: Point<Pixels>,

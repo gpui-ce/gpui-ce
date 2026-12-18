@@ -14,6 +14,7 @@ Items are sorted by issue or pull request number.
 
 ### Breaking Changes
 
+- MSRV bumped from `1.95.0` to `1.100.0`
 - `ParleyTextSystem::new` replaces `new_with_rasterizer`. It takes only a glyph rasterizer, and starts with an empty font catalog. Use `.with_system_fonts()` or `.add_fonts(...)` to load fonts, `.with_system_fallback_family(...)` to set the `.SystemUIFont` fallback, and `.with_fallback_families(...)` to configure general fallbacks. [#399](https://github.com/gpui-ce/gpui-ce/pull/399), [#400](https://github.com/gpui-ce/gpui-ce/pull/400)
 
 ### Additions
@@ -43,6 +44,7 @@ Items are sorted by issue or pull request number.
 - Enabled fallback to a monochrome outline in the same font when CBDT bitmap decoding fails. Rasterization returns an error if neither source can be rendered. [#404](https://github.com/gpui-ce/gpui-ce/pull/404)
 - macOS now only uses Swash for CBDT color artwork. Other glyph rendering requests use the native renderer. [#405](https://github.com/gpui-ce/gpui-ce/pull/405)
 - Keyed Swash's font cache by source and collection face to prevent stale cache reuse when a `FontId` is reused for different font data or a different collection face. [#406](https://github.com/gpui-ce/gpui-ce/pull/406)
+- Fixed text wrapping across adjacent `.inline()` children in horizontal flex rows. [#448](https://github.com/gpui-ce/gpui-ce/pull/448)
 - Windows platform now renders CBDT emoji natively with strike resampling, native bitmap origins, and foreground opacity. Its normal dependency graph no longer enables Swash.
 
 ### Security Changes
@@ -93,6 +95,8 @@ Items are sorted by issue or pull request number.
   - Removed `Window::paint_quad_with_corner_smoothing` & Added `corner_smoothing: f32` to `Window::paint_quad`
   - Removed `Window::paint_image_with_corner_smoothing` & Added `corner_smoothing: f32` to `Window::paint_image`
 - `PathPromptOptions` gains a `directory` field, the folder an Open dialog starts in (`None` keeps the platform default).
+- `AppContext` split into multiple traits: `AppContextEntity`, `AppContextBorrowEntity`, `AppContextWindow`, `AppContextTask`, `AppContextGlobal`. Each has been added to `gpui::prelude::*` and `gpui::context::*`. [#TODO](https://github.com/gpui-ce/gpui-ce/pull/?)
+- `SvgRenderer::new` now takes `Arc<dyn usvg::FontResolver>` instead of `gpui::AssetRegistry`, which can be built by `SvgRenderer::new_font_resolver`. [#TODO](https://github.com/gpui-ce/gpui-ce/pull/?)
 
 ### Additions
 
@@ -231,6 +235,22 @@ Changelog established.
 - Rendering rehauled to support WGPU/WGSL renderer. [#215](https://github.com/gpui-ce/gpui-ce/pull/215)
   - Added feature flags `gpui_apple/runtime_shaders`, `gpui_macos/runtime_shaders`, `gpui_platform/runtime_shaders`
   - Linux/FreeBSD screen capture was incorporated at some point.
+- Added `UpgradeApp` and `BorrowApp[Mut]` traits to support blanket implementation of `AppContext` traits. [#TODO](https://github.com/gpui-ce/gpui-ce/pull/?)
+- Added `AsEntityId` trait which contains `fn entity_id(..) -> EntityId` for `EntityId`, `[Weak]Entity<T>`, `Any[Weak]Entity`, & `Any[Weak]View`. Added trait to `gpui::prelude::*`. [#TODO](https://github.com/gpui-ce/gpui-ce/pull/?)
+- Updated `AppContextEntity::notify` to take anything which impls `AsEntityId` (not just `EntityId` itself). [#TODO](https://github.com/gpui-ce/gpui-ce/pull/?)
+- Global entities api moved into `AppContextGlboal`: [#TODO](https://github.com/gpui-ce/gpui-ce/pull/?)
+  - implementable fns: `insert_global_by_id()`, `extract_globals()`, `has_globals_of()`, `drain_globals()`, `iter_globals()`
+  - provided fns: `remove_global_by_id()`, `get_global_by_id()`, `get_global_or_insert_default()`, `insert_global_by_type()`, `remove_global_by_type()`, `emplace_global_by_type()`, `extract_globals_of_type()`, `iter_globals_of_type()`, `get_global_by_type()`
+  - `App` has additional global entity fns: `try_read_global()`, `try_mut_global()` [#TODO](https://github.com/gpui-ce/gpui-ce/pull/?)
+  - Added enum `EntityBuilder<T>` and updated `AppContextGlobal::insert_global_by_id()` to take `Into<EntityBuilder<T>>` instead of `Entity<T>`, which allows callers to pass lazy entity constructor fns (thereby passing raw values). [#TODO](https://github.com/gpui-ce/gpui-ce/pull/?)
+- Asset management moved into global entities api. [#TODO](https://github.com/gpui-ce/gpui-ce/pull/?)
+  - `AppContextGlobal`: provided methods `insert_asset()`, `extend_assets()`
+  - `App` additional global entity methods: `try_read_global()`, `try_mut_global()`
+  - `impl IntoIterator<Item=(SharedString, AssetEntry)> for AssetRegistry`
+  - `App::get_asset(SharedString)`
+- Color API extended from global entities. [#TODO](https://github.com/gpui-ce/gpui-ce/pull/?)
+  - `App::missing_color()`
+  - `AppContextGlobal`: provided fns `insert_color()`, `get_color<T>()`, `get_color_defaulted<T>()`
 
 ### Removals
 
@@ -240,6 +260,7 @@ Changelog established.
   - `WindowOptions::linux_window_background: LinuxWindowBackground`
   - `WindowOptions::web_window_background: WebWindowBackground`
   - Added `WindowOptions::background_appearance()`
+- `App::assets()` [#TODO](https://github.com/gpui-ce/gpui-ce/pull/?)
 
 ### Fixes
 
@@ -265,6 +286,13 @@ Changelog established.
   - `InteractiveElement::active()` -> `gpui::InteractiveElement::active_style()`
   - `InteractiveElement::group_active()` -> `gpui::InteractiveElement::group_active_style()`
 - `InteractiveElement::drag_over()` -> `InteractiveElement::on_drag_over()`. [#227](https://github.com/gpui-ce/gpui-ce/pull/227), [deprecation](https://github.com/gpui-ce/gpui-ce/commit/c818c3a1c0af68d1d45aa42654b5752903c7f51e)
+- Deprecating old globals API. [#TODO](https://github.com/gpui-ce/gpui-ce/pull/?)
+  - traits `BorrowAppContext`, `Global`, `ReadGlobal`, `UpdateGlobal`
+  - structs `Colors`, `GlobalColors`
+  - methods in `AppContextGlobal`: `read_global`, `insert_global_entity`, `remove_global_entity`, `global_entities`
+  - methods in `App`: `has_global`, `global`, `try_global`, `global_mut`, `default_global`, `set_global`, `clear_globals`, `remove_global`, `observe_global`, `init_colors`
+  - methods in `Context`: `observe_global_in`
+  - methods in `AsyncApp`: `has_global`, `read_global`, `try_read_global`, `read_default_global`, `update_global`
 
 ### Contributors
 

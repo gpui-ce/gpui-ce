@@ -6,6 +6,7 @@
 //! 2. `cx.background_spawn` - Background tasks for heavy computation
 //! 3. Task management - Storing, canceling, and detaching tasks
 //! 4. Progress updates - Communicating from background to UI
+#![allow(deprecated)]
 
 #[path = "../common/mod.rs"]
 mod common;

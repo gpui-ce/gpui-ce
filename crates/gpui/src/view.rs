@@ -1,10 +1,10 @@
 use crate::collections::FxHashSet;
 use crate::refineable::Refineable;
 use crate::{
-    AnyElement, AnyEntity, AnyWeakEntity, App, Bounds, ContentMask, Context, Element, ElementId,
-    Entity, EntityId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, PaintIndex,
-    Pixels, PrepaintStateIndex, Render, RenderOnce, RequestLayoutStateIndex, ResolvedDirection,
-    Style, StyleRefinement, TextStyle, UnicodeBidi, WeakEntity,
+    AnyElement, AnyEntity, AnyWeakEntity, App, AsEntityId, Bounds, ContentMask, Context, Element,
+    ElementId, Entity, EntityId, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
+    PaintIndex, Pixels, PrepaintStateIndex, Render, RenderOnce, RequestLayoutStateIndex,
+    ResolvedDirection, Style, StyleRefinement, TextStyle, UnicodeBidi, WeakEntity,
 };
 use crate::{Empty, Window};
 use anyhow::Result;
@@ -60,6 +60,12 @@ impl<V: Render> From<Entity<V>> for AnyView {
     }
 }
 
+impl AsEntityId for AnyView {
+    fn entity_id(&self) -> EntityId {
+        self.entity.entity_id()
+    }
+}
+
 impl AnyView {
     /// Returns this view as an element that reuses its last frame's output, laid out at `style`.
     ///
@@ -100,11 +106,6 @@ impl AnyView {
     /// Returns the [`TypeId`] of the view's type.
     pub fn entity_type(&self) -> TypeId {
         self.entity.entity_type
-    }
-
-    /// Returns the [`EntityId`] of the entity that backs this view.
-    pub fn entity_id(&self) -> EntityId {
-        self.entity.entity_id()
     }
 }
 
@@ -152,6 +153,12 @@ impl IntoElement for AnyView {
 pub struct AnyWeakView {
     entity: AnyWeakEntity,
     render: fn(&AnyView, &mut Window, &mut App) -> AnyElement,
+}
+
+impl AsEntityId for AnyWeakView {
+    fn entity_id(&self) -> EntityId {
+        self.entity.entity_id()
+    }
 }
 
 impl AnyWeakView {
@@ -237,9 +244,8 @@ pub trait View: 'static + Sized {
     /// Returns the entity that identifies this view, or `None` for a stateless view.
     ///
     /// A view that holds its entity as a field returns the entity's id here. The id becomes the
-    /// view's [`ElementId`]. Two views backed by the same entity must not be siblings under one
-    /// parent, because their element state would collide. Nesting is fine, since the parent's
-    /// path keeps the ids apart.
+    /// view's [`ElementId`]. Place views backed by the same entity under distinct element ID
+    /// paths to keep their state separate. Unkeyed parents do not create a separate ID scope.
     fn entity_id(&self) -> Option<EntityId>;
 
     /// Renders this view into elements. Takes `self` by value, so the view is used up.

@@ -1,9 +1,8 @@
 use crate::{
-    AnyView, AnyWindowHandle, AppContext, AsyncApp, DispatchPhase, EntityId, EventEmitter,
-    FocusHandle, FocusOutEvent, Focusable, Global, KeystrokeObserver, Priority, Reservation,
-    SubscriberSet, Subscription, Task, WeakEntity, WeakFocusHandle, Window, WindowHandle,
+    App, AppContext, AsEntityId, AsyncApp, AsyncWindowContext, DispatchPhase, Entity, EntityId,
+    EventEmitter, FocusHandle, FocusOutEvent, Focusable, KeystrokeEvent, KeystrokeObserver,
+    Priority, SubscriberSet, Subscription, Task, WeakEntity, WeakFocusHandle, Window, context::*,
 };
-use anyhow::Result;
 use futures::FutureExt;
 use gpui_util::Deferred;
 use std::{
@@ -13,8 +12,6 @@ use std::{
     ops,
     sync::Arc,
 };
-
-use super::{App, AsyncWindowContext, Entity, KeystrokeEvent};
 
 /// A mutable handle to the [`App`] that also knows which entity `T` you are working on.
 ///
@@ -32,7 +29,7 @@ use super::{App, AsyncWindowContext, Entity, KeystrokeEvent};
 /// # Examples
 ///
 /// ```
-/// # use gpui::{AppContext, Context, TestApp};
+/// # use gpui::{context::*, Context, TestApp};
 /// struct Clock {
 ///     ticks: u64,
 /// }
@@ -52,7 +49,7 @@ use super::{App, AsyncWindowContext, Entity, KeystrokeEvent};
 /// # });
 /// ```
 pub struct Context<'a, T> {
-    app: &'a mut App,
+    pub(crate) app: &'a mut App,
     entity_state: WeakEntity<T>,
 }
 
@@ -112,7 +109,7 @@ impl<'a, T: 'static> Context<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, Context, TestApp};
+    /// # use gpui::{context::*, Context, TestApp};
     /// struct Counter {
     ///     count: usize,
     /// }
@@ -193,7 +190,7 @@ impl<'a, T: 'static> Context<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, Context, EventEmitter, TestApp};
+    /// # use gpui::{context::*, Context, EventEmitter, TestApp};
     /// struct Downloader;
     ///
     /// enum DownloadEvent {
@@ -269,7 +266,7 @@ impl<'a, T: 'static> Context<'a, T> {
 
     /// Calls `on_release` when GPUI releases this entity.
     ///
-    /// GPUI releases an entity at the end of the update in which its last strong handle was dropped.
+    /// GPUI releases an entity during the effect flush after its last strong handle is dropped.
     /// The callback runs then, while the value still exists, and receives it mutably together with the
     /// app. Use it to tear down resources the entity holds outside GPUI.
     ///
@@ -394,7 +391,7 @@ impl<'a, T: 'static> Context<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, Context, TestApp};
+    /// # use gpui::{context::*, Context, TestApp};
     /// struct Counter {
     ///     count: usize,
     /// }
@@ -433,7 +430,7 @@ impl<'a, T: 'static> Context<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, Context, TestApp};
+    /// # use gpui::{context::*, Context, TestApp};
     /// struct Search {
     ///     results: Vec<String>,
     /// }
@@ -548,8 +545,8 @@ impl<'a, T: 'static> Context<'a, T> {
     ///
     /// # Panics
     ///
-    /// Panics if the guard is dropped while the app is already borrowed, for example inside another
-    /// update of the same app, and the entity is still alive. Drop the guard from a later update instead.
+    /// Panics if the entity is still alive and the guard is dropped while the app is borrowed,
+    /// including during an update of the same app. Drop the guard after the app borrow ends.
     pub fn on_drop(
         &self,
         f: impl FnOnce(&mut T, &mut Context<T>) + 'static,
@@ -570,7 +567,7 @@ impl<'a, T: 'static> Context<'a, T> {
 
     /// Runs `f` with this entity and `window` on the next frame of `window`.
     ///
-    /// The callback runs once, during the next frame. It doesn't run if this entity has been released.
+    /// The callback holds a strong handle to the entity until it runs or the window discards it.
     pub fn on_next_frame(
         &self,
         window: &mut Window,
@@ -582,11 +579,12 @@ impl<'a, T: 'static> Context<'a, T> {
         window.on_next_frame(move |window, cx| view.update(cx, |view, cx| f(view, window, cx)));
     }
 
-    /// Runs `f` with this entity and `window` at the end of the current effect cycle.
+    /// Runs `f` with this entity and its current window at the end of the current effect cycle.
     ///
     /// Use it to change this entity from code that is still on the stack, such as a method called from
     /// inside this entity's own update. The callback runs after the outermost update finishes, when the
-    /// entity is no longer borrowed. It doesn't run if this entity has been released.
+    /// entity is no longer borrowed. `window` provides the initial association if the entity has
+    /// no current window. The callback requires a live entity and an available window.
     pub fn defer_in(
         &mut self,
         window: &Window,
@@ -604,8 +602,9 @@ impl<'a, T: 'static> Context<'a, T> {
 
     /// Calls `on_notify` when `observed` calls [`Context::notify`], and passes it the window.
     ///
-    /// Pass the window that displays this entity. If that window has been closed, the callback
-    /// does not run.
+    /// `window` provides the initial association if the observing entity has no current window.
+    /// Each notification looks up that entity's current window. The callback is skipped if the
+    /// window is unavailable.
     pub fn observe_in<V2>(
         &mut self,
         observed: &Entity<V2>,
@@ -639,8 +638,9 @@ impl<'a, T: 'static> Context<'a, T> {
 
     /// Calls `on_event` when `emitter` emits an event of type `Evt`, and passes it the window.
     ///
-    /// Pass the window that displays this entity. If that window has been closed, the callback
-    /// does not run.
+    /// `window` provides the initial association if the subscribing entity has no current window.
+    /// Each event looks up that entity's current window. The callback is skipped if the window is
+    /// unavailable.
     pub fn subscribe_in<Emitter, Evt>(
         &mut self,
         emitter: &Entity<Emitter>,
@@ -1032,7 +1032,9 @@ impl<'a, T: 'static> Context<'a, T> {
     /// Pass the window this entity is shown in. If that window is unavailable, for example during a nested
     /// update of it, the callback is skipped for that change and stays registered. The callback stops
     /// once this entity is released.
-    pub fn observe_global_in<G: Global>(
+    #[deprecated(note = "migrating to entity-based globals")]
+    #[allow(deprecated)]
+    pub fn observe_global_in<G: crate::Global>(
         &mut self,
         window: &Window,
         mut f: impl FnMut(&mut T, &mut Window, &mut Context<T>) + 'static,
@@ -1110,7 +1112,7 @@ impl<T> Context<'_, T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, Context, EventEmitter, TestApp};
+    /// # use gpui::{context::*, Context, EventEmitter, TestApp};
     /// struct Button;
     ///
     /// struct Clicked {
@@ -1154,125 +1156,11 @@ impl<T> Context<'_, T> {
     }
 }
 
-impl<T> AppContext for Context<'_, T> {
-    #[inline]
-    fn new<U: 'static>(&mut self, build_entity: impl FnOnce(&mut Context<U>) -> U) -> Entity<U> {
-        self.app.new(build_entity)
-    }
-
-    #[inline]
-    fn reserve_entity<U: 'static>(&mut self) -> Reservation<U> {
-        self.app.reserve_entity()
-    }
-
-    #[inline]
-    fn insert_entity<U: 'static>(
-        &mut self,
-        reservation: Reservation<U>,
-        build_entity: impl FnOnce(&mut Context<U>) -> U,
-    ) -> Entity<U> {
-        self.app.insert_entity(reservation, build_entity)
-    }
-
-    #[inline]
-    fn update_entity<U: 'static, R>(
-        &mut self,
-        handle: &Entity<U>,
-        update: impl FnOnce(&mut U, &mut Context<U>) -> R,
-    ) -> R {
-        self.app.update_entity(handle, update)
-    }
-
-    #[inline]
-    fn as_mut<'a, E>(&'a mut self, handle: &Entity<E>) -> super::GpuiBorrow<'a, E>
-    where
-        E: 'static,
-    {
-        self.app.as_mut(handle)
-    }
-
-    #[inline]
-    fn read_entity<U, R>(&self, handle: &Entity<U>, read: impl FnOnce(&U, &App) -> R) -> R
-    where
-        U: 'static,
-    {
-        self.app.read_entity(handle, read)
-    }
-
-    #[inline]
-    fn notify(&mut self, entity_id: EntityId) {
-        self.app.notify(entity_id)
-    }
-
-    #[inline]
-    fn emit<EntityType, EventType>(&mut self, entity: &Entity<EntityType>, event: EventType)
-    where
-        EntityType: EventEmitter<EventType>,
-        EventType: 'static,
-    {
-        self.app.emit(entity, event)
-    }
-
-    #[inline]
-    fn update_window<R, F>(&mut self, window: AnyWindowHandle, update: F) -> Result<R>
-    where
-        F: FnOnce(AnyView, &mut Window, &mut App) -> R,
-    {
-        self.app.update_window(window, update)
-    }
-
-    #[inline]
-    fn with_window<R>(
-        &mut self,
-        entity_id: EntityId,
-        f: impl FnOnce(&mut Window, &mut App) -> R,
-    ) -> Option<R> {
-        self.app.with_window(entity_id, f)
-    }
-
-    #[inline]
-    fn read_window<U, R>(
-        &self,
-        window: &WindowHandle<U>,
-        read: impl FnOnce(Entity<U>, &App) -> R,
-    ) -> Result<R>
-    where
-        U: 'static,
-    {
-        self.app.read_window(window, read)
-    }
-
-    #[inline]
-    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
-    where
-        R: Send + 'static,
-    {
-        self.app.background_executor.spawn(future)
-    }
-
-    #[inline]
-    fn read_global<G, R>(&self, callback: impl FnOnce(&G, &App) -> R) -> R
-    where
-        G: Global,
-    {
-        self.app.read_global(callback)
-    }
-
-    #[inline]
-    fn insert_global_entity<E: 'static>(&mut self, entity: Entity<E>) {
-        self.app.insert_global_entity(entity)
-    }
-
-    #[inline]
-    fn remove_global_entity<E: 'static>(&mut self, entity: &Entity<E>) {
-        self.app.remove_global_entity(entity)
-    }
-
-    #[inline]
-    fn global_entities<E: 'static>(&self) -> impl Iterator<Item = Entity<E>> {
-        self.app.global_entities()
-    }
-}
+impl<T: 'static> AppContext for Context<'_, T> {}
+impl<T> ImpliedAppEntity for Context<'_, T> {}
+impl<T> ImpliedAppWindow for Context<'_, T> {}
+impl<T> ImpliedAppTask for Context<'_, T> {}
+impl<T> ImpliedAppGlobals for Context<'_, T> {}
 
 impl<T> Borrow<App> for Context<'_, T> {
     fn borrow(&self) -> &App {

@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - "test-*"
 
 permissions:
   contents: read
@@ -140,7 +141,7 @@ jobs:
         # Keep the unresolved native access-violation workaround on Windows only.
         run: >-
           cargo test --locked --workspace --lib --tests --target ${{ matrix.target }}
-          ${{ (runner.os == 'macOS' || runner.os == 'Windows') && '--features gpui_ce_wgpu/test-support,gpui_ce_wgpu/custom-gpu,gpui_ce_wgpu/wgpu-surfaces' || '' }}
+          ${{ (runner.os == 'macOS' || runner.os == 'Windows') && '--features gpui_ce_platform/test-support,gpui_ce_wgpu/test-support,gpui_ce_wgpu/custom-gpu,gpui_ce_wgpu/wgpu-surfaces' || '' }}
           ${{ runner.os == 'Windows' && '--features gpui_ce_platform/screen-capture,gpui_ce_platform/windows-wgpu,gpui_ce_windows/test-support' || '' }}
           -- ${{ runner.os == 'Windows' && '--test-threads=1' || '' }}
 

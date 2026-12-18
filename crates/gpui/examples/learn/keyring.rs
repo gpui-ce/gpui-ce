@@ -9,6 +9,7 @@
 //! On Linux/FreeBSD, every stored item is tagged with a keyring *label*. It
 //! defaults to `"gpui-ce"`, but consumers can override it with
 //! `cx.set_keyring_label(..)` so the items show up under their own app's name.
+#![allow(deprecated)]
 
 #[path = "../shared/prelude.rs"]
 mod example_prelude;

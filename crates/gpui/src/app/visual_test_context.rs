@@ -1,9 +1,9 @@
 use crate::{
     Action, AnyView, AnyWindowHandle, App, AppCell, AppContext, AssetSource, BackgroundExecutor,
-    Bounds, ClipboardItem, Context, Entity, EntityId, EventEmitter, ForegroundExecutor, Global,
-    InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Platform, Point, Render, Result, Size, Task, TestDispatcher, TextSystem,
-    VisualTestPlatform, Window, WindowBounds, WindowHandle, WindowOptions, app::GpuiMode,
+    Bounds, ClipboardItem, Entity, ForegroundExecutor, InputEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Platform, Point, Render,
+    Result, Size, Task, TestDispatcher, TextSystem, VisualTestPlatform, Window, WindowBounds,
+    WindowHandle, WindowOptions, app::GpuiMode,
 };
 use anyhow::anyhow;
 use image::RgbaImage;
@@ -20,9 +20,9 @@ use std::{future::Future, rc::Rc, sync::Arc, time::Duration};
 ///
 /// - [`TestAppContext`](crate::TestAppContext) runs on `TestPlatform`, which mocks
 ///   rendering. `VisualTestAppContext` runs on the real macOS platform, so
-///   [`VisualTestAppContext::capture_screenshot`] returns the pixels a user would see.
+///   [`VisualTestAppContext::capture_screenshot`] renders the window's last scene into an image.
 /// - Windows are opened off-screen by [`VisualTestAppContext::open_offscreen_window`],
-///   so they don't appear on the display but are still composited.
+///   so screenshots can be taken without opening a window on the display.
 /// - Input methods take the window as a parameter, not through a
 ///   `VisualTestContext`. `simulate_keystrokes` splits on whitespace, and
 ///   `simulate_input` sends a space as the space character.
@@ -51,7 +51,7 @@ impl VisualTestAppContext {
     /// The scheduler seed is read from the `SEED` environment variable, and is `0`
     /// when it's unset or isn't a number.
     ///
-    /// This uses an empty asset source, so SVG icons don't render. Use
+    /// This uses an empty asset source, so SVG icons loaded by path don't render. Use
     /// [`VisualTestAppContext::with_asset_source`] to load real assets.
     pub fn new(platform: Rc<dyn Platform>) -> Self {
         Self::with_asset_source(platform, Arc::new(()))
@@ -85,7 +85,7 @@ impl VisualTestAppContext {
 
         let mut app = App::new_app(
             platform.clone(),
-            gpui::AssetRegistry::from(asset_source).into(),
+            gpui::AssetRegistry::from(asset_source),
             http_client,
         );
         app.borrow_mut().mode = GpuiMode::test();
@@ -102,8 +102,8 @@ impl VisualTestAppContext {
 
     /// Opens a window of `size` at the origin `(-10000, -10000)`, off every display.
     ///
-    /// The window is shown and composited, so [`VisualTestAppContext::capture_screenshot`]
-    /// can capture it. It doesn't take focus.
+    /// The window is shown without taking focus. [`VisualTestAppContext::capture_screenshot`]
+    /// renders its scene directly into a texture.
     ///
     /// # Errors
     ///
@@ -196,6 +196,7 @@ impl VisualTestAppContext {
     where
         F: FnOnce(AnyView, &mut Window, &mut App) -> T,
     {
+        use crate::context::AppContextWindow;
         let mut lock = self.app.borrow_mut();
         lock.update_window(window, f)
     }
@@ -210,7 +211,8 @@ impl VisualTestAppContext {
     }
 
     /// Returns whether a global of type `G` is set.
-    pub fn has_global<G: Global>(&self) -> bool {
+    #[allow(deprecated)]
+    pub fn has_global<G: crate::Global>(&self) -> bool {
         let app = self.app.borrow();
         app.has_global::<G>()
     }
@@ -220,13 +222,15 @@ impl VisualTestAppContext {
     /// # Panics
     ///
     /// Panics if no global of type `G` is set.
-    pub fn read_global<G: Global, R>(&self, f: impl FnOnce(&G, &App) -> R) -> R {
+    #[allow(deprecated)]
+    pub fn read_global<G: crate::Global, R>(&self, f: impl FnOnce(&G, &App) -> R) -> R {
         let app = self.app.borrow();
         f(app.global::<G>(), &app)
     }
 
     /// Sets the global of type `G`, replacing any previous value.
-    pub fn set_global<G: Global>(&mut self, global: G) {
+    #[allow(deprecated)]
+    pub fn set_global<G: crate::Global>(&mut self, global: G) {
         let mut app = self.app.borrow_mut();
         app.set_global(global);
     }
@@ -236,7 +240,11 @@ impl VisualTestAppContext {
     /// # Panics
     ///
     /// Panics if no global of type `G` is set.
-    pub fn update_global<G: Global, R>(&mut self, f: impl FnOnce(&mut G, &mut App) -> R) -> R {
+    #[allow(deprecated)]
+    pub fn update_global<G: crate::Global, R>(
+        &mut self,
+        f: impl FnOnce(&mut G, &mut App) -> R,
+    ) -> R {
         let mut lock = self.app.borrow_mut();
         lock.update(|cx| {
             let mut global = cx.lease_global::<G>();
@@ -392,8 +400,9 @@ impl VisualTestAppContext {
 
     /// Waits until `predicate` returns `true` for `entity`, or until `timeout` passes.
     ///
-    /// The predicate is checked between polls, which are 10 milliseconds apart. The
-    /// timeout is measured in real time, not simulated time.
+    /// After an unsuccessful check, this drains pending tasks and waits on a 10-millisecond
+    /// timer on the simulated clock. The timeout is checked in real time when the future is
+    /// polled again, so the scheduler must keep advancing for this wait to finish.
     ///
     /// # Errors
     ///
@@ -446,122 +455,18 @@ impl VisualTestAppContext {
     }
 }
 
-impl AppContext for VisualTestAppContext {
-    fn new<T: 'static>(&mut self, build_entity: impl FnOnce(&mut Context<T>) -> T) -> Entity<T> {
-        let mut app = self.app.borrow_mut();
-        app.new(build_entity)
+impl crate::app_borrow::UpgradeApp for VisualTestAppContext {
+    fn upgrade(&self) -> impl crate::app_borrow::BorrowApp {
+        self.app.clone()
     }
 
-    fn reserve_entity<T: 'static>(&mut self) -> crate::Reservation<T> {
-        let mut app = self.app.borrow_mut();
-        app.reserve_entity()
-    }
-
-    fn insert_entity<T: 'static>(
-        &mut self,
-        reservation: crate::Reservation<T>,
-        build_entity: impl FnOnce(&mut Context<T>) -> T,
-    ) -> Entity<T> {
-        let mut app = self.app.borrow_mut();
-        app.insert_entity(reservation, build_entity)
-    }
-
-    fn update_entity<T: 'static, R>(
-        &mut self,
-        handle: &Entity<T>,
-        update: impl FnOnce(&mut T, &mut Context<T>) -> R,
-    ) -> R {
-        let mut app = self.app.borrow_mut();
-        app.update_entity(handle, update)
-    }
-
-    fn as_mut<'a, T>(&'a mut self, _: &Entity<T>) -> crate::GpuiBorrow<'a, T>
-    where
-        T: 'static,
-    {
-        panic!("Cannot use as_mut with a visual test app context. Try calling update() first")
-    }
-
-    fn read_entity<T, R>(&self, handle: &Entity<T>, read: impl FnOnce(&T, &App) -> R) -> R
-    where
-        T: 'static,
-    {
-        let app = self.app.borrow();
-        app.read_entity(handle, read)
-    }
-
-    fn notify(&mut self, entity_id: EntityId) {
-        let mut app = self.app.borrow_mut();
-        app.notify(entity_id)
-    }
-
-    fn emit<EntityType, EventType>(&mut self, entity: &Entity<EntityType>, event: EventType)
-    where
-        EntityType: EventEmitter<EventType>,
-        EventType: 'static,
-    {
-        let mut app = self.app.borrow_mut();
-        app.emit(entity, event)
-    }
-
-    fn update_window<T, F>(&mut self, window: AnyWindowHandle, f: F) -> Result<T>
-    where
-        F: FnOnce(AnyView, &mut Window, &mut App) -> T,
-    {
-        let mut lock = self.app.borrow_mut();
-        lock.update_window(window, f)
-    }
-
-    fn with_window<R>(
-        &mut self,
-        entity_id: EntityId,
-        f: impl FnOnce(&mut Window, &mut App) -> R,
-    ) -> Option<R> {
-        let mut lock = self.app.borrow_mut();
-        lock.with_window(entity_id, f)
-    }
-
-    fn read_window<T, R>(
-        &self,
-        window: &WindowHandle<T>,
-        read: impl FnOnce(Entity<T>, &App) -> R,
-    ) -> Result<R>
-    where
-        T: 'static,
-    {
-        let app = self.app.borrow();
-        app.read_window(window, read)
-    }
-
-    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
-    where
-        R: Send + 'static,
-    {
-        self.background_executor.spawn(future)
-    }
-
-    fn read_global<G, R>(&self, callback: impl FnOnce(&G, &App) -> R) -> R
-    where
-        G: Global,
-    {
-        let app = self.app.borrow();
-        callback(app.global::<G>(), &app)
-    }
-
-    fn insert_global_entity<E: 'static>(&mut self, entity: Entity<E>) {
-        let mut app = self.app.borrow_mut();
-        app.insert_global_entity(entity)
-    }
-
-    fn remove_global_entity<E: 'static>(&mut self, entity: &Entity<E>) {
-        let mut app = self.app.borrow_mut();
-        app.remove_global_entity(entity)
-    }
-
-    fn global_entities<E: 'static>(&self) -> impl Iterator<Item = Entity<E>> {
-        let app = self.app.borrow();
-        let iter = app.global_entities();
-        // Cloning the iterator here so that lock can be released when function is going out of scope
-        iter.collect::<Vec<_>>().into_iter()
+    fn upgrade_mut(&mut self) -> impl crate::app_borrow::BorrowAppMut {
+        self.app.clone()
     }
 }
+
+impl AppContext for VisualTestAppContext {}
+impl crate::context::ImpliedAppEntity for VisualTestAppContext {}
+impl crate::context::ImpliedAppWindow for VisualTestAppContext {}
+impl crate::context::ImpliedAppTask for VisualTestAppContext {}
+impl crate::context::ImpliedAppGlobals for VisualTestAppContext {}

@@ -399,7 +399,7 @@ fn glyph_is_intentionally_empty(face: &RasterFace<'_>, glyph_id: GlyphId) -> Res
 mod tests {
     use super::*;
     use gpui::{
-        AppContext as _, Context, FontDataBlob, FontId, FontSynthesis,
+        Context, FontDataBlob, FontId, FontSynthesis,
         ForegroundDependency::{AlphaOnly, Full},
         GlyphRenderMode::{Color, Grayscale, Subpixel},
         HeadlessAppContext, IntoElement, LineLayout, PaintFragment, Pixels, PlatformTextSystem,

@@ -1,6 +1,5 @@
 use std::{
     cell::{OnceCell, RefCell},
-    future::Future,
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -10,12 +9,11 @@ use anyhow::{Result, anyhow};
 use hdrhistogram::Histogram;
 
 use crate::{
-    AnyView, AnyWindowHandle, App, AppCell, AppContext, AssetRegistry, BackgroundExecutor, Bounds,
-    Context, Empty, Entity, EntityId, EventEmitter, Focusable, ForegroundExecutor, Global,
-    Platform, PlatformHeadlessRenderer, PlatformTextSystem, Render, Reservation, Task,
-    TestPlatform, ThreadedDispatcher, VisualContext, Window, WindowBounds, WindowHandle,
-    WindowOptions,
-    app::GpuiBorrow,
+    AnyWindowHandle, App, AppCell, AsEntityId, AssetRegistry, BackgroundExecutor, Bounds, Context,
+    Empty, Entity, EventEmitter, Focusable, ForegroundExecutor, Platform, PlatformHeadlessRenderer,
+    PlatformTextSystem, Render, Reservation, Task, TestPlatform, ThreadedDispatcher, VisualContext,
+    Window, WindowBounds, WindowOptions,
+    context::*,
     profiler::{
         self, FrameEvent, FrameTimingCollector,
         journal::{ForegroundEvent, ForegroundJournalCollector, ForegroundJournalEntry},
@@ -123,8 +121,8 @@ impl BenchReport {
 
     /// Creates a report that counts frame budget overruns against `frame_budget_nanos`.
     ///
-    /// Don't pass `0`. [`BenchReport::foreground_work`] and [`BenchReport::print`] divide by
-    /// this value when they have samples to report, so they panic with `0`.
+    /// Use a nonzero budget. [`BenchReport::foreground_work`] and [`BenchReport::print`]
+    /// can panic with a zero budget when they report positive foreground timings.
     pub fn with_frame_budget_nanos(frame_budget_nanos: u128) -> Self {
         Self {
             frame_snapshot: Rc::new(RefCell::new(WindowFrameSnapshot::new())),
@@ -507,7 +505,7 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
     ///
     /// # Panics
     ///
-    /// Panics if the platform isn't built with [`bench_platform`].
+    /// Panics if the platform's background executor lacks a [`ThreadedDispatcher`].
     pub fn new(
         platform: Rc<dyn Platform>,
         benchmark_name: Option<&'static str>,
@@ -523,7 +521,7 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
     ///
     /// # Panics
     ///
-    /// Panics if the platform isn't built with [`bench_platform`].
+    /// Panics if the platform's background executor lacks a [`ThreadedDispatcher`].
     #[doc(hidden)]
     pub fn new_with_platform_and_report(
         platform: Rc<dyn Platform>,
@@ -554,7 +552,7 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
         // configurable test double through `test-support`.
         let http_client: Arc<dyn crate::http_client::HttpClient> =
             Arc::new(crate::http_client::BlockedHttpClient::new());
-        let app = App::new_app(platform, AssetRegistry::default().into(), http_client);
+        let app = App::new_app(platform, AssetRegistry::default(), http_client);
 
         Self {
             app,
@@ -666,9 +664,9 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
 
     /// Measures a GPUI task to completion using Criterion's iteration loop.
     ///
-    /// Each iteration calls `benchmark`, which returns the task to time. The task runs
-    /// to completion on the foreground thread inside the timed interval, and its output
-    /// is dropped after the interval ends. The task may depend on foreground work,
+    /// Each iteration calls `benchmark`, which returns the task to time. The benchmark
+    /// waits for it on the foreground thread inside the timed interval, and drops its
+    /// output after the interval ends. The task may depend on foreground work,
     /// background work, timers, or external workers that wake GPUI tasks.
     ///
     /// Any window draws triggered by the task are recorded into the benchmark's frame
@@ -752,9 +750,9 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
     /// Measures how long one update of `view` takes to produce a presented frame.
     ///
     /// Each iteration runs `update` on `view` inside the window that holds it. Flushing
-    /// the update's effects draws the window, and the frame is then presented, which
-    /// includes submitting it to the GPU when a renderer is configured. The entity must
-    /// be in the window's render tree, such as the root view or one of its children.
+    /// the update's effects draws the window if the update invalidates it. The benchmark
+    /// presents the frame if needed, submitting it to the GPU when a renderer is configured.
+    /// The entity must be in the window's render tree.
     ///
     /// Frame events come from the GPUI frame profiler
     /// ([`crate::profiler::record_frame_event`]), which is enabled for the duration of the measurement.
@@ -817,7 +815,8 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
 
     /// Opens a window with an empty root view, runs queued work, and returns a [`BenchWindowContext`] for it.
     ///
-    /// The window is sized to the test display, like [`TestAppContext::add_window`](crate::TestAppContext::add_window).
+    /// The window opens in windowed mode with the bounds of the primary display, or the
+    /// fallback bounds from [`Bounds::maximized`] when no display is available.
     ///
     /// # Panics
     ///
@@ -896,122 +895,21 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
     }
 }
 
-impl AppContext for BenchAppContext<'_, '_> {
-    fn new<T: 'static>(&mut self, build_entity: impl FnOnce(&mut Context<T>) -> T) -> Entity<T> {
-        let mut app = self.app.borrow_mut();
-        app.new(build_entity)
+impl crate::app_borrow::UpgradeApp for BenchAppContext<'_, '_> {
+    fn upgrade(&self) -> impl crate::app_borrow::BorrowApp {
+        self.app.clone()
     }
 
-    fn reserve_entity<T: 'static>(&mut self) -> Reservation<T> {
-        let mut app = self.app.borrow_mut();
-        app.reserve_entity()
-    }
-
-    fn insert_entity<T: 'static>(
-        &mut self,
-        reservation: Reservation<T>,
-        build_entity: impl FnOnce(&mut Context<T>) -> T,
-    ) -> Entity<T> {
-        let mut app = self.app.borrow_mut();
-        app.insert_entity(reservation, build_entity)
-    }
-
-    fn update_entity<T: 'static, R>(
-        &mut self,
-        handle: &Entity<T>,
-        update: impl FnOnce(&mut T, &mut Context<T>) -> R,
-    ) -> R {
-        let mut app = self.app.borrow_mut();
-        app.update_entity(handle, update)
-    }
-
-    fn as_mut<'b, T>(&'b mut self, _: &Entity<T>) -> GpuiBorrow<'b, T>
-    where
-        T: 'static,
-    {
-        panic!("Cannot use as_mut with BenchAppContext. Call update() instead.")
-    }
-
-    fn read_entity<T, R>(&self, handle: &Entity<T>, read: impl FnOnce(&T, &App) -> R) -> R
-    where
-        T: 'static,
-    {
-        let app = self.app.borrow();
-        app.read_entity(handle, read)
-    }
-
-    fn notify(&mut self, entity_id: EntityId) {
-        self.app.borrow_mut().notify(entity_id)
-    }
-
-    fn emit<EntityType, EventType>(&mut self, entity: &Entity<EntityType>, event: EventType)
-    where
-        EntityType: EventEmitter<EventType>,
-        EventType: 'static,
-    {
-        self.app.borrow_mut().emit(entity, event)
-    }
-
-    fn update_window<T, F>(&mut self, window: AnyWindowHandle, update: F) -> Result<T>
-    where
-        F: FnOnce(AnyView, &mut Window, &mut App) -> T,
-    {
-        let mut app = self.app.borrow_mut();
-        app.update_window(window, update)
-    }
-
-    fn with_window<R>(
-        &mut self,
-        entity_id: EntityId,
-        update: impl FnOnce(&mut Window, &mut App) -> R,
-    ) -> Option<R> {
-        let mut app = self.app.borrow_mut();
-        app.with_window(entity_id, update)
-    }
-
-    fn read_window<T, R>(
-        &self,
-        window: &WindowHandle<T>,
-        read: impl FnOnce(Entity<T>, &App) -> R,
-    ) -> Result<R>
-    where
-        T: 'static,
-    {
-        let app = self.app.borrow();
-        app.read_window(window, read)
-    }
-
-    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
-    where
-        R: Send + 'static,
-    {
-        self.background_executor.spawn(future)
-    }
-
-    fn read_global<G, R>(&self, callback: impl FnOnce(&G, &App) -> R) -> R
-    where
-        G: Global,
-    {
-        let app = self.app.borrow();
-        app.read_global(callback)
-    }
-
-    fn insert_global_entity<T: 'static>(&mut self, entity: Entity<T>) {
-        self.app.borrow_mut().insert_global_entity(entity)
-    }
-
-    fn remove_global_entity<T: 'static>(&mut self, entity: &Entity<T>) {
-        self.app.borrow_mut().remove_global_entity(entity)
-    }
-
-    fn global_entities<T: 'static>(&self) -> impl Iterator<Item = Entity<T>> {
-        self.app
-            .borrow()
-            .global_entities()
-            .collect::<Vec<_>>()
-            .into_iter()
+    fn upgrade_mut(&mut self) -> impl crate::app_borrow::BorrowAppMut {
+        self.app.clone()
     }
 }
+
+impl AppContext for BenchAppContext<'_, '_> {}
+impl ImpliedAppEntity for BenchAppContext<'_, '_> {}
+impl ImpliedAppWindow for BenchAppContext<'_, '_> {}
+impl ImpliedAppTask for BenchAppContext<'_, '_> {}
+impl ImpliedAppGlobals for BenchAppContext<'_, '_> {}
 
 /// A window-specific context for GPUI benchmarks.
 ///
@@ -1052,7 +950,21 @@ impl<'a, 'measurement> BenchWindowContext<'a, 'measurement> {
     }
 }
 
-impl AppContext for BenchWindowContext<'_, '_> {
+impl crate::app_borrow::UpgradeApp for BenchWindowContext<'_, '_> {
+    fn upgrade(&self) -> impl crate::app_borrow::BorrowApp {
+        self.cx.app.clone()
+    }
+
+    fn upgrade_mut(&mut self) -> impl crate::app_borrow::BorrowAppMut {
+        self.cx.app.clone()
+    }
+}
+
+impl AppContext for BenchWindowContext<'_, '_> {}
+impl ImpliedAppWindow for BenchWindowContext<'_, '_> {}
+impl ImpliedAppTask for BenchWindowContext<'_, '_> {}
+impl ImpliedAppGlobals for BenchWindowContext<'_, '_> {}
+impl AppContextEntity for BenchWindowContext<'_, '_> {
     fn new<T: 'static>(&mut self, build_entity: impl FnOnce(&mut Context<T>) -> T) -> Entity<T> {
         self.window
             .update(&mut self.cx, |_, _, cx| cx.new(build_entity))
@@ -1083,13 +995,6 @@ impl AppContext for BenchWindowContext<'_, '_> {
         self.cx.update_entity(handle, update)
     }
 
-    fn as_mut<'b, T>(&'b mut self, handle: &Entity<T>) -> GpuiBorrow<'b, T>
-    where
-        T: 'static,
-    {
-        self.cx.as_mut(handle)
-    }
-
     fn read_entity<T, R>(&self, handle: &Entity<T>, read: impl FnOnce(&T, &App) -> R) -> R
     where
         T: 'static,
@@ -1097,7 +1002,7 @@ impl AppContext for BenchWindowContext<'_, '_> {
         self.cx.read_entity(handle, read)
     }
 
-    fn notify(&mut self, entity_id: EntityId) {
+    fn notify(&mut self, entity_id: impl AsEntityId) {
         self.cx.notify(entity_id)
     }
 
@@ -1107,58 +1012,6 @@ impl AppContext for BenchWindowContext<'_, '_> {
         EventType: 'static,
     {
         self.cx.emit(entity, event)
-    }
-
-    fn update_window<T, F>(&mut self, window: AnyWindowHandle, update: F) -> Result<T>
-    where
-        F: FnOnce(AnyView, &mut Window, &mut App) -> T,
-    {
-        self.cx.update_window(window, update)
-    }
-
-    fn with_window<R>(
-        &mut self,
-        entity_id: EntityId,
-        update: impl FnOnce(&mut Window, &mut App) -> R,
-    ) -> Option<R> {
-        self.cx.with_window(entity_id, update)
-    }
-
-    fn read_window<T, R>(
-        &self,
-        window: &WindowHandle<T>,
-        read: impl FnOnce(Entity<T>, &App) -> R,
-    ) -> Result<R>
-    where
-        T: 'static,
-    {
-        self.cx.read_window(window, read)
-    }
-
-    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
-    where
-        R: Send + 'static,
-    {
-        self.cx.background_spawn(future)
-    }
-
-    fn read_global<G, R>(&self, callback: impl FnOnce(&G, &App) -> R) -> R
-    where
-        G: Global,
-    {
-        self.cx.read_global(callback)
-    }
-
-    fn insert_global_entity<T: 'static>(&mut self, entity: Entity<T>) {
-        self.cx.insert_global_entity(entity)
-    }
-
-    fn remove_global_entity<T: 'static>(&mut self, entity: &Entity<T>) {
-        self.cx.remove_global_entity(entity)
-    }
-
-    fn global_entities<T: 'static>(&self) -> impl Iterator<Item = Entity<T>> {
-        self.cx.global_entities()
     }
 }
 
@@ -1366,17 +1219,17 @@ mod tests {
             let window_entity = window_cx.new(|_| GlobalEntity);
 
             app_cx.bench_iter(|cx| {
-                cx.insert_global_entity(app_entity.clone());
-                assert_eq!(cx.global_entities::<GlobalEntity>().count(), 1);
+                cx.insert_global_by_type(app_entity.clone());
+                assert_eq!(cx.iter_globals_of_type::<GlobalEntity>().count(), 1);
 
-                window_cx.insert_global_entity(window_entity.clone());
-                assert_eq!(window_cx.global_entities::<GlobalEntity>().count(), 2);
+                window_cx.insert_global_by_type(window_entity.clone());
+                assert_eq!(window_cx.iter_globals_of_type::<GlobalEntity>().count(), 2);
 
-                window_cx.remove_global_entity(&window_entity);
-                assert_eq!(window_cx.global_entities::<GlobalEntity>().count(), 1);
+                window_cx.remove_global_by_type(&window_entity);
+                assert_eq!(window_cx.iter_globals_of_type::<GlobalEntity>().count(), 1);
 
-                cx.remove_global_entity(&app_entity);
-                assert!(cx.global_entities::<GlobalEntity>().next().is_none());
+                cx.remove_global_by_type(&app_entity);
+                assert!(cx.iter_globals_of_type::<GlobalEntity>().next().is_none());
             });
 
             drop(window_entity);
