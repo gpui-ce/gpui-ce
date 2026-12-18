@@ -1,8 +1,8 @@
 use crate::{
-    Action, ActionBuildError, ActionRegistry, Any, AnyView, AnyWindowHandle, AppContext, Arena,
+    Action, ActionBuildError, ActionRegistry, Any, AnyHash, AnyView, AnyWindowHandle, Arena,
     ArenaBox, Asset, AssetRegistry, BackgroundExecutor, Bounds, ClipboardItem, ClipboardReadError,
     CursorStyle, DispatchPhase, DisplayId, EventEmitter, ExternalDragPayload, FocusHandle,
-    FocusMap, ForegroundExecutor, Global, HapticFeedbackStyle, KeyBinding, KeyContext, Keymap,
+    FocusMap, ForegroundExecutor, GenericId, HapticFeedbackStyle, KeyBinding, KeyContext, Keymap,
     Keystroke, LayoutId, Menu, MenuItem, OwnedMenu, PathPromptOptions, Pixels, Platform,
     PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, Point, Priority,
     PromptBuilder, PromptButton, PromptHandle, PromptLevel, Render, RenderImage,
@@ -10,7 +10,7 @@ use crate::{
     Subscription, SvgRenderer, SystemNotification, SystemNotificationResponse, Task,
     TextRenderingMode, TextSystem, ThermalState, Window, WindowAppearance, WindowButtonLayout,
     WindowHandle, WindowId, WindowInvalidator,
-    colors::{Colors, GlobalColors},
+    context::*,
     hash,
     http_client::{HttpClient, NullHttpClient},
     init_app_menus,
@@ -79,9 +79,8 @@ use crate::MacActivationPolicy;
 /// [Context::on_app_quit] before fully quitting.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
 
-/// Temporary(?) wrapper around [`RefCell<App>`] to help us debug any double borrows.
+/// Wrapper around [`RefCell<App>`] to help us debug any double borrows.
 /// Strongly consider removing after stabilization.
-#[doc(hidden)]
 pub struct AppCell {
     app: RefCell<App>,
 }
@@ -118,8 +117,10 @@ impl AppCell {
     }
 }
 
-#[doc(hidden)]
+/// Internally wrapped reference to [`App`] for usage with [`Rc<AppCell>`].
 #[derive(Deref, DerefMut)]
+#[deref(forward)]
+#[deref_mut(forward)]
 pub struct AppRef<'a>(Ref<'a, App>);
 
 impl Drop for AppRef<'_> {
@@ -133,6 +134,8 @@ impl Drop for AppRef<'_> {
 
 #[doc(hidden)]
 #[derive(Deref, DerefMut)]
+#[deref(forward)]
+#[deref_mut(forward)]
 pub struct AppRefMut<'a>(RefMut<'a, App>);
 
 impl Drop for AppRefMut<'_> {
@@ -185,6 +188,18 @@ impl Drop for AppRefMut<'_> {
 /// `test-support` feature.
 pub struct Application(Rc<AppCell>);
 
+// Allowing [`Application`] to be accessed like other app contexts.
+impl ImpliedAppEntity for Application {}
+impl crate::app_borrow::UpgradeApp for Application {
+    fn upgrade(&self) -> impl crate::app_borrow::BorrowApp {
+        self.0.clone()
+    }
+
+    fn upgrade_mut(&mut self) -> impl crate::app_borrow::BorrowAppMut {
+        self.0.clone()
+    }
+}
+
 /// A strong handle to an [`Application`] started with [`Application::run`].
 ///
 /// Dropping this handle releases the app, so an embedder must hold it for as long as the
@@ -234,7 +249,7 @@ impl Application {
     pub fn with_platform(platform: Rc<dyn Platform>) -> Self {
         Self(App::new_app(
             platform,
-            AssetRegistry::default().into(),
+            AssetRegistry::default(),
             Arc::new(NullHttpClient),
         ))
     }
@@ -271,9 +286,11 @@ impl Application {
     /// read from it. Set it before you open windows that load assets.
     pub fn with_assets(self, assets: impl Into<AssetRegistry>) -> Self {
         let mut context_lock = self.0.borrow_mut();
-        let asset_registry = Arc::new(assets.into());
-        context_lock.asset_registry = asset_registry.clone();
-        context_lock.svg_renderer = SvgRenderer::new(asset_registry);
+        // load the assets into global_entities
+        context_lock.extend_assets(assets.into());
+        // construct the svg renderer with bundled fonts, loaded from global_entities
+        context_lock.svg_renderer =
+            SvgRenderer::new(SvgRenderer::new_font_resolver(&context_lock.0));
         drop(context_lock);
         self
     }
@@ -500,8 +517,6 @@ pub struct SystemWindowTabController {
     tab_groups: FxHashMap<usize, Vec<SystemWindowTab>>,
 }
 
-impl Global for SystemWindowTabController {}
-
 impl SystemWindowTabController {
     /// Creates an empty controller with no tab groups and tabs hidden.
     pub fn new() -> Self {
@@ -513,7 +528,8 @@ impl SystemWindowTabController {
 
     /// Sets the global [`SystemWindowTabController`] to a new, empty controller.
     pub fn init(cx: &mut App) {
-        cx.set_global(SystemWindowTabController::new());
+        let entity = cx.new(|_| SystemWindowTabController::new());
+        cx.insert_global_by_type(entity);
     }
 
     /// Returns every tab group, keyed by group ID.
@@ -527,7 +543,9 @@ impl SystemWindowTabController {
     /// The window chosen is the most recently active tab in that group. Returns `None`
     /// if `id` is not in a group.
     pub fn get_next_tab_group_window(cx: &mut App, id: WindowId) -> Option<&AnyWindowHandle> {
-        let controller = cx.global::<SystemWindowTabController>();
+        let controller = cx
+            .get_global_by_type::<SystemWindowTabController>()?
+            .read(cx);
         let current_group = controller
             .tab_groups
             .iter()
@@ -556,7 +574,9 @@ impl SystemWindowTabController {
     /// The window chosen is the most recently active tab in that group. Returns `None`
     /// if `id` is not in a group.
     pub fn get_prev_tab_group_window(cx: &mut App, id: WindowId) -> Option<&AnyWindowHandle> {
-        let controller = cx.global::<SystemWindowTabController>();
+        let controller = cx
+            .get_global_by_type::<SystemWindowTabController>()?
+            .read(cx);
         let current_group = controller
             .tab_groups
             .iter()
@@ -592,10 +612,12 @@ impl SystemWindowTabController {
 
     /// Sets tab visibility to `visible`, but only if it has not been set yet.
     pub fn init_visible(cx: &mut App, visible: bool) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        if controller.visible.is_none() {
-            controller.visible = Some(visible);
-        }
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        controller.update(cx, |controller, _| {
+            if controller.visible.is_none() {
+                controller.visible = Some(visible);
+            }
+        });
     }
 
     /// Returns whether window tabs are shown. Defaults to `false` until set.
@@ -605,14 +627,14 @@ impl SystemWindowTabController {
 
     /// Shows or hides window tabs.
     pub fn set_visible(cx: &mut App, visible: bool) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        controller.visible = Some(visible);
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        controller.as_mut(cx).visible = Some(visible);
     }
 
     /// Records that the window `id` is now the active tab, for ordering tab groups.
     pub fn update_last_active(cx: &mut App, id: WindowId) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        for windows in controller.tab_groups.values_mut() {
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        for windows in controller.as_mut(cx).tab_groups.values_mut() {
             for tab in windows.iter_mut() {
                 if tab.id == id {
                     tab.last_active_at = Instant::now();
@@ -625,8 +647,8 @@ impl SystemWindowTabController {
     ///
     /// Does nothing if `ix` is out of range or the tab is already there.
     pub fn update_tab_position(cx: &mut App, id: WindowId, ix: usize) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        for (_, windows) in controller.tab_groups.iter_mut() {
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        for (_, windows) in controller.as_mut(cx).tab_groups.iter_mut() {
             if let Some(current_pos) = windows.iter().position(|tab| tab.id == id) {
                 if ix < windows.len() && current_pos != ix {
                     let window_tab = windows.remove(current_pos);
@@ -639,8 +661,10 @@ impl SystemWindowTabController {
 
     /// Sets the title of the tab for window `id`. Does nothing if the title is unchanged.
     pub fn update_tab_title(cx: &mut App, id: WindowId, title: SharedString) {
-        let controller = cx.global::<SystemWindowTabController>();
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+
         let tab = controller
+            .read(cx)
             .tab_groups
             .values()
             .flat_map(|windows| windows.iter())
@@ -650,8 +674,7 @@ impl SystemWindowTabController {
             return;
         }
 
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        for windows in controller.tab_groups.values_mut() {
+        for windows in controller.as_mut(cx).tab_groups.values_mut() {
             for tab in windows.iter_mut() {
                 if tab.id == id {
                     tab.title = title;
@@ -666,7 +689,8 @@ impl SystemWindowTabController {
     /// If no existing group holds exactly the other tabs, `tabs` becomes a new group.
     /// Does nothing if `tabs` does not contain `id`.
     pub fn add_tab(cx: &mut App, id: WindowId, tabs: Vec<SystemWindowTab>) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        let mut controller = controller.as_mut(cx);
         let Some(tab) = tabs.iter().find(|tab| tab.id == id).cloned() else {
             return;
         };
@@ -701,7 +725,8 @@ impl SystemWindowTabController {
     ///
     /// A group that becomes empty is removed. Returns `None` if `id` is in no group.
     pub fn remove_tab(cx: &mut App, id: WindowId) -> Option<SystemWindowTab> {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        let mut controller = controller.as_mut(cx);
         let mut removed_tab = None;
 
         controller.tab_groups.retain(|_, tabs| {
@@ -717,7 +742,9 @@ impl SystemWindowTabController {
     /// Moves the tab for window `id` out of its group into a new group of its own.
     pub fn move_tab_to_new_window(cx: &mut App, id: WindowId) {
         let mut removed_tab = Self::remove_tab(cx, id);
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
+
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        let mut controller = controller.as_mut(cx);
 
         if let Some(tab) = removed_tab {
             let new_group_id = controller.tab_groups.keys().max().map_or(0, |k| k + 1);
@@ -727,7 +754,8 @@ impl SystemWindowTabController {
 
     /// Merges every tab group into one group, starting with the group that holds `id`.
     pub fn merge_all_windows(cx: &mut App, id: WindowId) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        let mut controller = controller.as_mut(cx);
         let Some(initial_tabs) = controller.tabs(id) else {
             return;
         };
@@ -745,34 +773,40 @@ impl SystemWindowTabController {
 
     /// Activates the tab after window `id`'s tab in its group, wrapping around at the end.
     pub fn select_next_tab(cx: &mut App, id: WindowId) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        let Some(tabs) = controller.tabs(id) else {
-            return;
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        let next_tab_handle = {
+            let mut controller = controller.as_mut(cx);
+            let Some(tabs) = controller.tabs(id) else {
+                return;
+            };
+            let current_index = tabs.iter().position(|tab| tab.id == id).unwrap();
+            let next_index = (current_index + 1) % tabs.len();
+            tabs[next_index].handle
         };
 
-        let current_index = tabs.iter().position(|tab| tab.id == id).unwrap();
-        let next_index = (current_index + 1) % tabs.len();
-
-        let _ = &tabs[next_index].handle.update(cx, |_, window, _| {
+        let _ = &next_tab_handle.update(cx, |_, window, _| {
             window.activate();
         });
     }
 
     /// Activates the tab before window `id`'s tab in its group, wrapping around at the start.
     pub fn select_previous_tab(cx: &mut App, id: WindowId) {
-        let mut controller = cx.global_mut::<SystemWindowTabController>();
-        let Some(tabs) = controller.tabs(id) else {
-            return;
+        let controller = cx.get_global_or_insert_default::<SystemWindowTabController>();
+        let next_tab_handle = {
+            let mut controller = controller.as_mut(cx);
+            let Some(tabs) = controller.tabs(id) else {
+                return;
+            };
+            let current_index = tabs.iter().position(|tab| tab.id == id).unwrap();
+            let previous_index = if current_index == 0 {
+                tabs.len() - 1
+            } else {
+                current_index - 1
+            };
+            tabs[previous_index].handle
         };
 
-        let current_index = tabs.iter().position(|tab| tab.id == id).unwrap();
-        let previous_index = if current_index == 0 {
-            tabs.len() - 1
-        } else {
-            current_index - 1
-        };
-
-        let _ = &tabs[previous_index].handle.update(cx, |_, window, _| {
+        let _ = &next_tab_handle.update(cx, |_, window, _| {
             window.activate();
         });
     }
@@ -829,7 +863,7 @@ enum PlatformOwnedDragState {
 /// # Examples
 ///
 /// ```
-/// # use gpui::{AppContext, TestApp};
+/// # use gpui::{context::*, TestApp};
 /// let mut app = TestApp::new();
 /// let count = app.update(|cx| cx.new(|_| 1));
 /// app.read(|cx| assert_eq!(*count.read(cx), 1));
@@ -888,14 +922,9 @@ pub struct App {
     // the tokio runtime. As any task attempting to spawn a blocking tokio task,
     // might panic.
     pub(crate) globals_by_type: TypeIdHashMap<Box<dyn Any>>,
-    // Entities which are retained until explicitly removed from the app or dropped at end of life-cycle.
-    // This is an alternative way to define "global" data which uses entities.
-    // There can be multiple entities of a given type & each `Entity<T>` is stored as `Box<dyn Any>`.
-    global_entities: Vec<AnyEntity>,
+    globals_by_id: HashMap<GenericId, Vec<AnyEntity>>,
 
-    // assets
     pub(crate) loading_assets: FxHashMap<(TypeId, u64), Box<dyn Any>>,
-    asset_registry: Arc<AssetRegistry>,
     pub(crate) svg_renderer: SvgRenderer,
     http_client: Arc<dyn HttpClient>,
 
@@ -934,7 +963,7 @@ pub struct App {
     flushing_effects: bool,
     pending_updates: usize,
     quit_mode: QuitMode,
-    quitting: bool,
+    pub(crate) quitting: bool,
 
     // We need to ensure the leak detector drops last, after all tasks, callbacks and things have been dropped.
     // Otherwise it may report false positives.
@@ -946,7 +975,7 @@ impl App {
     #[allow(clippy::new_ret_no_self)]
     pub(crate) fn new_app(
         platform: Rc<dyn Platform>,
-        asset_registry: Arc<AssetRegistry>,
+        asset_registry: AssetRegistry,
         http_client: Arc<dyn HttpClient>,
     ) -> Rc<AppCell> {
         let background_executor = platform.background_executor();
@@ -984,12 +1013,11 @@ impl App {
                 foreground_executor,
                 #[cfg(feature = "profiler")]
                 foreground_journal,
-                svg_renderer: SvgRenderer::new(asset_registry.clone()),
+                svg_renderer: SvgRenderer::default(),
                 loading_assets: Default::default(),
-                asset_registry,
                 http_client,
                 globals_by_type: Default::default(),
-                global_entities: Default::default(),
+                globals_by_id: Default::default(),
                 entities,
                 new_entity_observers: SubscriberSet::new(),
                 windows: SlotMap::with_key(),
@@ -1044,6 +1072,11 @@ impl App {
                 _ref_counts,
             }),
         });
+
+        app.borrow_mut().extend_assets(asset_registry);
+
+        let font_resolver = SvgRenderer::new_font_resolver(&app.borrow());
+        app.borrow_mut().svg_renderer = SvgRenderer::new(font_resolver);
 
         init_app_menus(platform.as_ref(), &app.borrow());
         SystemWindowTabController::init(&mut app.borrow_mut());
@@ -1304,7 +1337,7 @@ impl App {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// # use std::{cell::Cell, rc::Rc};
     /// # let mut app = TestApp::new();
     /// let seen = Rc::new(Cell::new(0));
@@ -1423,7 +1456,7 @@ impl App {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, EventEmitter, TestApp};
+    /// # use gpui::{context::*, EventEmitter, TestApp};
     /// # use std::{cell::Cell, rc::Rc};
     /// struct Counter;
     /// struct Incremented(usize);
@@ -1514,7 +1547,7 @@ impl App {
     }
 
     /// Sets the GPU device requirements (extra features and limits) for the renderer.
-    /// Only macOS uses them.
+    /// The Wayland and X11 backends use these requirements, as does macOS with the `wgpu` feature.
     ///
     /// Call this before opening any window. The argument must be a
     /// `gpui_wgpu::WgpuDeviceRequirements` boxed as `Box<dyn Any>`.
@@ -1611,10 +1644,10 @@ impl App {
         })
     }
 
-    /// Brings the app to the front.
+    /// Requests app activation from the platform.
     ///
-    /// Pass `ignoring_other_apps: true` to activate the app even when another app is in front.
-    /// Use it sparingly, because it moves the user's focus.
+    /// On macOS, pass `true` to request activation even when another app is in front.
+    /// The Windows, Linux and web backends ignore this request.
     pub fn activate(&self, ignoring_other_apps: bool) {
         self.platform.activate(ignoring_other_apps);
     }
@@ -2241,10 +2274,11 @@ impl App {
         });
     }
 
-    /// Runs `f` with the window that most recently drew the entity `entity_id`.
+    /// Runs `f` with the window that most recently tracked the entity `entity_id` during a frame.
     ///
-    /// If the entity has not been drawn yet, the window it was created in is used. The
-    /// callback receives the [`Window`] and the [`App`]. Returns `None` if the entity has
+    /// Creating an entity in a window or registering a window-bound observer can also
+    /// associate the entity with a window before a frame tracks it. The callback receives
+    /// the [`Window`] and the [`App`]. Returns `None` if the entity has
     /// no current window, if that window has closed, or if the window is already being
     /// updated higher up the call stack.
     pub fn with_window<R>(
@@ -2343,8 +2377,8 @@ impl App {
     ///
     /// # Panics
     ///
-    /// Panics if called after the quit handlers have started running (from
-    /// [`App::on_app_quit`]).
+    /// Panics while the app is waiting for shutdown cleanup. Quit handlers can obtain the
+    /// executor while constructing their cleanup futures.
     pub fn foreground_executor(&self) -> &ForegroundExecutor {
         if self.quitting {
             panic!("Can't spawn on main thread after on_app_quit")
@@ -2371,8 +2405,8 @@ impl App {
     ///
     /// # Panics
     ///
-    /// In debug builds this panics if called after the quit handlers have started
-    /// running. Release builds log a debug message and continue.
+    /// In debug builds this panics while the app is waiting for shutdown cleanup.
+    /// Release builds log a debug message and continue.
     ///
     /// # Examples
     ///
@@ -2429,7 +2463,7 @@ impl App {
     /// The callback runs once the outermost update returns.
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// let mut app = TestApp::new();
     /// let count = app.update(|cx| cx.new(|_| 0));
     /// app.update(|cx| {
@@ -2446,18 +2480,15 @@ impl App {
         });
     }
 
-    /// Returns the asset registry that the app loads assets from. See [`Application::with_assets`].
-    pub fn assets(&self) -> &Arc<AssetRegistry> {
-        &self.asset_registry
-    }
-
     /// Returns the app's [`TextSystem`], which shapes and rasterizes text.
     pub fn text_system(&self) -> &Arc<TextSystem> {
         &self.text_system
     }
 
     /// Returns whether a global of type `G` has been set.
-    pub fn has_global<G: Global>(&self) -> bool {
+    #[deprecated(note = "migrating to entity-based globals. replaced by App::has_globals_of")]
+    #[allow(deprecated)]
+    pub fn has_global<G: crate::Global>(&self) -> bool {
         self.globals_by_type.contains_key(&TypeId::of::<G>())
     }
 
@@ -2468,7 +2499,9 @@ impl App {
     /// Panics if no global of type `G` has been set. Use [`App::try_global`] when the
     /// global may be missing.
     #[track_caller]
-    pub fn global<G: Global>(&self) -> &G {
+    #[deprecated(note = "migrating to entity-based globals. replaced by App::try_read_global")]
+    #[allow(deprecated)]
+    pub fn global<G: crate::Global>(&self) -> &G {
         self.globals_by_type
             .get(&TypeId::of::<G>())
             .map(|any_state| any_state.downcast_ref::<G>().unwrap())
@@ -2476,7 +2509,9 @@ impl App {
     }
 
     /// Returns the global of type `G`, or `None` if it has not been set.
-    pub fn try_global<G: Global>(&self) -> Option<&G> {
+    #[deprecated(note = "migrating to entity-based globals. replaced by App::try_read_global")]
+    #[allow(deprecated)]
+    pub fn try_global<G: crate::Global>(&self) -> Option<&G> {
         self.globals_by_type
             .get(&TypeId::of::<G>())
             .map(|any_state| any_state.downcast_ref::<G>().unwrap())
@@ -2493,7 +2528,9 @@ impl App {
     /// Panics if no global of type `G` has been set. Use [`App::default_global`] to
     /// create one on first use.
     #[track_caller]
-    pub fn global_mut<G: Global>(&mut self) -> &mut G {
+    #[deprecated(note = "migrating to entity-based globals. replaced by App::try_mut_global")]
+    #[allow(deprecated)]
+    pub fn global_mut<G: crate::Global>(&mut self) -> &mut G {
         let global_type = TypeId::of::<G>();
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
         self.globals_by_type
@@ -2505,7 +2542,11 @@ impl App {
     /// Returns the global of type `G` for mutation, first setting `G::default()` if it is missing.
     ///
     /// Like [`App::global_mut`], this notifies global observers.
-    pub fn default_global<G: Global + Default>(&mut self) -> &mut G {
+    #[deprecated(
+        note = "migrating to entity-based globals. replaced by App::get_global_or_insert_default"
+    )]
+    #[allow(deprecated)]
+    pub fn default_global<G: crate::Global + Default>(&mut self) -> &mut G {
         let global_type = TypeId::of::<G>();
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
         self.globals_by_type
@@ -2532,7 +2573,11 @@ impl App {
     /// app.update(|cx| cx.set_global(Theme { name: "dark" }));
     /// app.read(|cx| assert_eq!(cx.global::<Theme>().name, "dark"));
     /// ```
-    pub fn set_global<G: Global>(&mut self, global: G) {
+    #[deprecated(
+        note = "migrating to entity-based globals. replaced by replaced by App::drain_globals + App::insert_global"
+    )]
+    #[allow(deprecated)]
+    pub fn set_global<G: crate::Global>(&mut self, global: G) {
         let global_type = TypeId::of::<G>();
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
         self.globals_by_type.insert(global_type, Box::new(global));
@@ -2541,6 +2586,9 @@ impl App {
     /// Clear all stored globals. Does not notify global observers.
     #[cfg(any(test, feature = "test-support"))]
     pub fn clear_globals(&mut self) {
+        if !cfg!(test) {
+            log::warn!("Executing clear_globals outside of tests");
+        }
         self.globals_by_type.drain();
     }
 
@@ -2551,7 +2599,9 @@ impl App {
     /// # Panics
     ///
     /// Panics if no global of type `G` has been set.
-    pub fn remove_global<G: Global>(&mut self) -> G {
+    #[deprecated(note = "migrating to entity-based globals. replaced by App::drain_globals")]
+    #[allow(deprecated)]
+    pub fn remove_global<G: crate::Global>(&mut self) -> G {
         let global_type = TypeId::of::<G>();
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
         *self
@@ -2587,7 +2637,9 @@ impl App {
     /// app.update(|cx| cx.global_mut::<Count>().0 += 1);
     /// assert_eq!(calls.get(), 1);
     /// ```
-    pub fn observe_global<G: Global>(
+    #[deprecated(note = "migrating to entity-based globals")]
+    #[allow(deprecated)]
+    pub fn observe_global<G: crate::Global>(
         &mut self,
         mut f: impl FnMut(&mut Self) + 'static,
     ) -> Subscription {
@@ -2604,7 +2656,9 @@ impl App {
 
     /// Move the global of the given type to the stack.
     #[track_caller]
-    pub(crate) fn lease_global<G: Global>(&mut self) -> GlobalLease<G> {
+    #[deprecated(note = "migrating to entity-based globals")]
+    #[allow(deprecated)]
+    pub(crate) fn lease_global<G: crate::Global>(&mut self) -> GlobalLease<G> {
         GlobalLease::new(
             self.globals_by_type
                 .remove(&TypeId::of::<G>())
@@ -2614,7 +2668,9 @@ impl App {
     }
 
     /// Restore the global of the given type after it is moved to the stack.
-    pub(crate) fn end_global_lease<G: Global>(&mut self, lease: GlobalLease<G>) {
+    #[deprecated(note = "migrating to entity-based globals")]
+    #[allow(deprecated)]
+    pub(crate) fn end_global_lease<G: crate::Global>(&mut self, lease: GlobalLease<G>) {
         let global_type = TypeId::of::<G>();
 
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
@@ -2631,12 +2687,12 @@ impl App {
         subscription
     }
 
-    /// Calls `on_new` each time an entity of type `T` is created.
+    /// Calls `on_new` for entities of type `T` created with [`AppContext::new`].
     ///
     /// The callback receives the new state, the [`Window`] if the entity was created with
-    /// one, and a [`Context`] for it. Use it to set up behavior for every instance of a
-    /// type, such as registering an observer. Keep the returned [`Subscription`] alive
-    /// for the callback to keep running.
+    /// one, and a [`Context`] for it. For entities created through
+    /// [`AppContext::insert_entity`], register any observers in the builder.
+    /// Keep the returned [`Subscription`] alive for the callback to keep running.
     pub fn observe_new<T: 'static>(
         &self,
         on_new: impl 'static + Fn(&mut T, Option<&mut Window>, &mut Context<T>),
@@ -2699,11 +2755,12 @@ impl App {
         })
     }
 
-    /// Calls `f` for every key-down that reaches any window of the app.
+    /// Calls `f` after key-down dispatch in the app's windows.
     ///
-    /// The callback runs after action and event handling has finished, so it sees the
-    /// keystrokes that were not handled earlier. Use [`App::intercept_keystrokes`] to
-    /// see keystrokes before they are dispatched. Keep the returned [`Subscription`] alive.
+    /// The event includes the action if a key binding handled the keystroke. Otherwise,
+    /// the callback runs if keyboard event handling lets the event propagate. Use
+    /// [`App::intercept_keystrokes`] to see keystrokes before dispatch. Keep the returned
+    /// [`Subscription`] alive.
     pub fn observe_keystrokes(
         &mut self,
         mut f: impl FnMut(&KeystrokeEvent, &mut Window, &mut App) + 'static,
@@ -2985,7 +3042,7 @@ impl App {
 
     /// Returns whether `action` would be handled if it were dispatched now.
     ///
-    /// Checks the active window's focus path and its bindings, then the global listeners
+    /// Looks for an action listener on the active window's focus path or a global listener
     /// from [`App::on_action`]. Use it to enable or disable menu items.
     pub fn is_action_available(&mut self, action: &dyn Action) -> bool {
         let mut action_available = false;
@@ -3359,12 +3416,24 @@ impl App {
     }
 
     /// Sets the default [`Colors`] global, which `cx.default_colors()` returns.
+    #[deprecated(note = "migrating to entity-based globals")]
+    #[allow(deprecated)]
     pub fn init_colors(&mut self) {
-        self.set_global(GlobalColors(Arc::new(Colors::default())));
+        let colors = crate::colors::GlobalColors(Arc::new(crate::colors::Colors::default()));
+        self.set_global(colors);
     }
 }
 
-impl AppContext for App {
+impl AppContext for App {}
+impl AppContextBorrowEntity for App {
+    fn as_mut<'a, T>(&'a mut self, handle: &Entity<T>) -> GpuiBorrow<'a, T>
+    where
+        T: 'static,
+    {
+        GpuiBorrow::new(handle.clone(), self)
+    }
+}
+impl AppContextEntity for App {
     /// Builds an entity that is owned by the application.
     ///
     /// The given function will be invoked with a [`Context`] and must return an object representing the entity. An
@@ -3419,13 +3488,6 @@ impl AppContext for App {
         })
     }
 
-    fn as_mut<'a, T>(&'a mut self, handle: &Entity<T>) -> GpuiBorrow<'a, T>
-    where
-        T: 'static,
-    {
-        GpuiBorrow::new(handle.clone(), self)
-    }
-
     fn read_entity<T, R>(&self, handle: &Entity<T>, read: impl FnOnce(&T, &App) -> R) -> R
     where
         T: 'static,
@@ -3434,7 +3496,8 @@ impl AppContext for App {
         read(entity, self)
     }
 
-    fn notify(&mut self, entity_id: EntityId) {
+    fn notify(&mut self, entity_id: impl AsEntityId) {
+        let entity_id = entity_id.entity_id();
         let window_invalidators = mem::take(
             self.window_invalidators_by_entity
                 .entry(entity_id)
@@ -3485,7 +3548,16 @@ impl AppContext for App {
             event,
         });
     }
-
+}
+impl AppContextTask for App {
+    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
+    where
+        R: Send + 'static,
+    {
+        self.background_executor.spawn(future)
+    }
+}
+impl AppContextWindow for App {
     fn update_window<T, F>(&mut self, handle: AnyWindowHandle, update: F) -> Result<T>
     where
         F: FnOnce(AnyView, &mut Window, &mut App) -> T,
@@ -3523,37 +3595,116 @@ impl AppContext for App {
 
         Ok(read(view, self))
     }
-
-    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
-    where
-        R: Send + 'static,
-    {
-        self.background_executor.spawn(future)
-    }
-
+}
+impl AppContextGlobal for App {
+    #[allow(deprecated)]
     fn read_global<G, R>(&self, callback: impl FnOnce(&G, &App) -> R) -> R
     where
-        G: Global,
+        G: crate::Global,
     {
         let mut g = self.global::<G>();
         callback(g, self)
     }
 
     fn insert_global_entity<T: 'static>(&mut self, entity: Entity<T>) {
-        let any = entity.into_any();
-        if !self.global_entities.contains(&any) {
-            self.global_entities.push(any);
-        }
+        self.insert_global_by_type::<T>(entity);
     }
 
     fn remove_global_entity<T: 'static>(&mut self, entity: &Entity<T>) {
-        self.global_entities
-            .retain(|any| any.entity_id() != entity.entity_id());
+        self.remove_global_by_type(entity);
     }
 
     fn global_entities<T: 'static>(&self) -> impl Iterator<Item = Entity<T>> {
-        let mut iter = self.global_entities.iter();
+        self.iter_globals(TypeId::of::<T>())
+    }
+
+    fn insert_global(&mut self, id: impl AnyHash, entity: AnyEntity) {
+        self.global_entry_mut(GenericId::new(id))
+            .or_default()
+            .push(entity);
+    }
+
+    fn insert_global_by_id<T: 'static>(
+        &mut self,
+        id: impl AnyHash,
+        entity: impl Into<EntityBuilder<T>>,
+    ) -> Entity<T> {
+        let entity = entity.into().build(self);
+        self.insert_global(id, entity.clone().into_any());
+        entity
+    }
+
+    fn extract_globals(
+        &mut self,
+        id: impl AnyHash,
+        should_extract: impl Fn(AnyEntity, &App) -> bool,
+    ) -> Option<Vec<AnyEntity>> {
+        let id = GenericId::new(id);
+        let Some(mut globals) = self.globals_by_id.remove(&id) else {
+            return None;
+        };
+
+        let out_iter = globals.extract_if(.., |entity| should_extract(entity.clone(), self));
+        let out_vec = out_iter.collect();
+
+        self.globals_by_id.insert(id, globals);
+        Some(out_vec)
+    }
+
+    fn has_globals_of(&self, id: impl AnyHash) -> bool {
+        self.globals_by_id.contains_key(&GenericId::new(id))
+    }
+
+    fn drain_globals(&mut self, id: impl AnyHash) -> impl Iterator<Item = AnyEntity> + '_ {
+        let either = match self.globals_by_id.get_mut(&GenericId::new(id)) {
+            Some(mut entry) => itertools::Either::Right(entry.drain(..)),
+            None => itertools::Either::Left(std::iter::empty()),
+        };
+        either.factor_into_iter().map(|either| either.into_inner())
+    }
+
+    fn iter_globals<T: 'static>(
+        &self,
+        id: impl AnyHash,
+    ) -> impl Iterator<Item = crate::Entity<T>> + '_ {
+        let entries_by_id = self.globals_by_id.get(&GenericId::new(id));
+        let iter = entries_by_id.into_iter().flatten();
         iter.filter_map(|any| any.clone().downcast::<T>().ok())
+    }
+}
+
+impl App {
+    fn global_entry_mut(
+        &mut self,
+        id: GenericId,
+    ) -> std::collections::hash_map::Entry<'_, GenericId, Vec<AnyEntity>> {
+        self.globals_by_id.entry(id)
+    }
+
+    /// Tries to find the global stored by the type id of `T`, returning an immutable borrow of the value at the entity.
+    #[track_caller]
+    pub fn try_read_global<T: 'static>(&self) -> Option<&T> {
+        let entity = self.iter_globals(TypeId::of::<T>()).next()?;
+        Some(entity.read(self))
+    }
+
+    /// Tries to find the global stored by the type id of `T`, returning a mutable borrow of the value at the entity.
+    /// Automatically pre-notifies the entity that it is being mutated.
+    #[track_caller]
+    pub fn try_mut_global<T: 'static>(&mut self) -> Option<GpuiBorrow<'_, T>> {
+        let entity = self.iter_globals::<T>(TypeId::of::<T>()).next()?;
+        self.notify(entity.entity_id());
+        Some(entity.as_mut(self))
+    }
+
+    /// Returns an asset stored as a global entity at the provided path.
+    pub fn get_asset(&self, path: SharedString) -> Option<&crate::AssetEntry> {
+        Some(self.get_global_by_id(path)?.read(self))
+    }
+
+    /// Defines the color returned when a color is requested via a global-entity's id and is missing.
+    pub const fn missing_color() -> palette::rgb::Rgba {
+        palette::rgb::Rgba::new(1f32, 0f32, 1f32, 1f32)
     }
 }
 
@@ -3597,12 +3748,15 @@ impl std::fmt::Debug for Effect {
 }
 
 /// Wraps a global variable value during `update_global` while the value has been moved to the stack.
-pub(crate) struct GlobalLease<G: Global> {
+#[deprecated(note = "replaced by global entities")]
+#[allow(deprecated)]
+pub(crate) struct GlobalLease<G: crate::Global> {
     global: Box<dyn Any>,
     global_type: PhantomData<G>,
 }
 
-impl<G: Global> GlobalLease<G> {
+#[allow(deprecated)]
+impl<G: crate::Global> GlobalLease<G> {
     fn new(global: Box<dyn Any>) -> Self {
         GlobalLease {
             global,
@@ -3611,7 +3765,8 @@ impl<G: Global> GlobalLease<G> {
     }
 }
 
-impl<G: Global> Deref for GlobalLease<G> {
+#[allow(deprecated)]
+impl<G: crate::Global> Deref for GlobalLease<G> {
     type Target = G;
 
     fn deref(&self) -> &Self::Target {
@@ -3619,7 +3774,8 @@ impl<G: Global> Deref for GlobalLease<G> {
     }
 }
 
-impl<G: Global> DerefMut for GlobalLease<G> {
+#[allow(deprecated)]
+impl<G: crate::Global> DerefMut for GlobalLease<G> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.global.downcast_mut().unwrap()
     }
@@ -3810,6 +3966,10 @@ impl<'a, T> Drop for GpuiBorrow<'a, T> {
 #[cfg(test)]
 mod test {
     use super::{Application, CursorHideMode};
+    use crate::{
+        BackgroundExecutor, Context, Empty, ForegroundExecutor, IntoElement, Render,
+        TestAppContext, TestDispatcher, TestPlatform, Window, context::*,
+    };
     use std::{
         cell::{Cell, RefCell},
         ffi::OsString,
@@ -3820,11 +3980,6 @@ mod test {
 
     #[cfg(unix)]
     use std::os::unix::ffi::OsStringExt;
-
-    use crate::{
-        AppContext, BackgroundExecutor, Context, Empty, ForegroundExecutor, IntoElement, Render,
-        TestAppContext, TestDispatcher, TestPlatform, Window,
-    };
 
     fn test_application() -> (Application, TestDispatcher) {
         let dispatcher = TestDispatcher::new(0);
@@ -3967,7 +4122,9 @@ mod test {
                 vec![SystemWindowTab::new("New window".into(), windows[3].into())],
             );
 
-            let controller = cx.global::<SystemWindowTabController>();
+            let controller = cx
+                .get_global_or_insert_default::<SystemWindowTabController>()
+                .read(cx);
             assert_eq!(controller.tab_groups.len(), 3);
             for window in &windows[1..] {
                 assert_eq!(controller.tabs(window.window_id()).unwrap().len(), 1);

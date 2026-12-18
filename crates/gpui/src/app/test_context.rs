@@ -1,16 +1,15 @@
 use crate::{
-    Action, AnyView, AnyWindowHandle, App, AppCell, AppContext, AssetRegistry, AsyncApp,
-    AvailableSpace, BackgroundExecutor, BorrowAppContext, Bounds, Capslock, ClipboardItem,
-    DrawPhase, Drawable, Element, Empty, EntityId, EventEmitter, ForegroundExecutor, Global,
-    InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Platform, Point, Render, Result, SharedString, Size,
-    SystemNotification, SystemNotificationResponse, Task, TestDispatcher, TestPlatform,
-    TestScreenCaptureSource, TestWindow, TextSystem, VisualContext, Window, WindowBounds,
-    WindowHandle, WindowOptions, app::GpuiMode, window::ElementArenaScope,
+    Action, AnyWindowHandle, App, AppCell, AsEntityId, AssetRegistry, AsyncApp, AvailableSpace,
+    BackgroundExecutor, Bounds, Capslock, ClipboardItem, DrawPhase, Drawable, Element, Empty,
+    EventEmitter, ForegroundExecutor, InputEvent, Keystroke, Modifiers, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Platform, Point, Render,
+    Result, SharedString, Size, SystemNotification, SystemNotificationResponse, Task,
+    TestDispatcher, TestPlatform, TestScreenCaptureSource, TestWindow, TextSystem, VisualContext,
+    Window, WindowBounds, WindowHandle, WindowOptions, app::GpuiMode, context::*,
+    window::ElementArenaScope,
 };
 use anyhow::{anyhow, bail};
 use futures::{Stream, StreamExt, channel::oneshot};
-
 use std::{
     cell::RefCell, future::Future, ops::Deref, path::PathBuf, rc::Rc, sync::Arc, time::Duration,
 };
@@ -40,125 +39,21 @@ pub struct TestAppContext {
     pub app: Rc<AppCell>,
 }
 
-impl AppContext for TestAppContext {
-    fn new<T: 'static>(&mut self, build_entity: impl FnOnce(&mut Context<T>) -> T) -> Entity<T> {
-        let mut app = self.app.borrow_mut();
-        app.new(build_entity)
+impl crate::app_borrow::UpgradeApp for TestAppContext {
+    fn upgrade(&self) -> impl crate::app_borrow::BorrowApp {
+        self.app.clone()
     }
 
-    fn reserve_entity<T: 'static>(&mut self) -> crate::Reservation<T> {
-        let mut app = self.app.borrow_mut();
-        app.reserve_entity()
-    }
-
-    fn insert_entity<T: 'static>(
-        &mut self,
-        reservation: crate::Reservation<T>,
-        build_entity: impl FnOnce(&mut Context<T>) -> T,
-    ) -> Entity<T> {
-        let mut app = self.app.borrow_mut();
-        app.insert_entity(reservation, build_entity)
-    }
-
-    fn update_entity<T: 'static, R>(
-        &mut self,
-        handle: &Entity<T>,
-        update: impl FnOnce(&mut T, &mut Context<T>) -> R,
-    ) -> R {
-        let mut app = self.app.borrow_mut();
-        app.update_entity(handle, update)
-    }
-
-    fn as_mut<'a, T>(&'a mut self, _: &Entity<T>) -> super::GpuiBorrow<'a, T>
-    where
-        T: 'static,
-    {
-        panic!("Cannot use as_mut with a test app context. Try calling update() first")
-    }
-
-    fn read_entity<T, R>(&self, handle: &Entity<T>, read: impl FnOnce(&T, &App) -> R) -> R
-    where
-        T: 'static,
-    {
-        let app = self.app.borrow();
-        app.read_entity(handle, read)
-    }
-
-    fn notify(&mut self, entity_id: EntityId) {
-        let mut lock = self.app.borrow_mut();
-        lock.notify(entity_id)
-    }
-
-    fn emit<EntityType, EventType>(&mut self, entity: &Entity<EntityType>, event: EventType)
-    where
-        EntityType: EventEmitter<EventType>,
-        EventType: 'static,
-    {
-        let mut lock = self.app.borrow_mut();
-        lock.emit(entity, event)
-    }
-
-    fn update_window<T, F>(&mut self, window: AnyWindowHandle, f: F) -> Result<T>
-    where
-        F: FnOnce(AnyView, &mut Window, &mut App) -> T,
-    {
-        let mut lock = self.app.borrow_mut();
-        lock.update_window(window, f)
-    }
-
-    fn with_window<R>(
-        &mut self,
-        entity_id: EntityId,
-        f: impl FnOnce(&mut Window, &mut App) -> R,
-    ) -> Option<R> {
-        let mut lock = self.app.borrow_mut();
-        lock.with_window(entity_id, f)
-    }
-
-    fn read_window<T, R>(
-        &self,
-        window: &WindowHandle<T>,
-        read: impl FnOnce(Entity<T>, &App) -> R,
-    ) -> Result<R>
-    where
-        T: 'static,
-    {
-        let app = self.app.borrow();
-        app.read_window(window, read)
-    }
-
-    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
-    where
-        R: Send + 'static,
-    {
-        self.background_executor.spawn(future)
-    }
-
-    fn read_global<G, R>(&self, callback: impl FnOnce(&G, &App) -> R) -> R
-    where
-        G: Global,
-    {
-        let app = self.app.borrow();
-        app.read_global(callback)
-    }
-
-    fn insert_global_entity<T: 'static>(&mut self, entity: Entity<T>) {
-        let mut lock = self.app.borrow_mut();
-        lock.insert_global_entity(entity)
-    }
-
-    fn remove_global_entity<T: 'static>(&mut self, entity: &Entity<T>) {
-        let mut lock = self.app.borrow_mut();
-        lock.remove_global_entity(entity)
-    }
-
-    fn global_entities<T: 'static>(&self) -> impl Iterator<Item = Entity<T>> {
-        let lock = self.app.borrow();
-        let iter = lock.global_entities();
-        // Cloning the iterator here so that lock can be released when function is going out of scope
-        iter.collect::<Vec<_>>().into_iter()
+    fn upgrade_mut(&mut self) -> impl crate::app_borrow::BorrowAppMut {
+        self.app.clone()
     }
 }
+
+impl AppContext for TestAppContext {}
+impl ImpliedAppEntity for TestAppContext {}
+impl ImpliedAppWindow for TestAppContext {}
+impl ImpliedAppTask for TestAppContext {}
+impl ImpliedAppGlobals for TestAppContext {}
 
 impl TestAppContext {
     /// Creates a context that runs on `dispatcher`.
@@ -187,11 +82,7 @@ impl TestAppContext {
         let http_client = crate::http_client::FakeHttpClient::with_404_response();
         let text_system = Arc::new(TextSystem::new(platform.text_system()));
 
-        let app = App::new_app(
-            platform.clone(),
-            AssetRegistry::default().into(),
-            http_client,
-        );
+        let app = App::new_app(platform.clone(), AssetRegistry::default(), http_client);
         app.borrow_mut().mode = GpuiMode::test();
 
         Self {
@@ -544,8 +435,8 @@ impl TestAppContext {
 
     /// Spawns a future on the foreground executor, with an [`AsyncApp`] for this app.
     ///
-    /// The future runs when tasks run, such as during [`TestAppContext::run_until_parked`]
-    /// or a `simulate_*` method. A plain `update` doesn't run it.
+    /// The future runs when the scheduler is driven, for example by
+    /// [`TestAppContext::run_until_parked`]. A plain `update` doesn't run it.
     #[track_caller]
     pub fn spawn<Fut, R>(&self, f: impl FnOnce(AsyncApp) -> Fut) -> Task<R>
     where
@@ -556,7 +447,8 @@ impl TestAppContext {
     }
 
     /// Returns whether a global of type `G` is set.
-    pub fn has_global<G: Global>(&self) -> bool {
+    #[allow(deprecated)]
+    pub fn has_global<G: crate::Global>(&self) -> bool {
         let app = self.app.borrow();
         app.has_global::<G>()
     }
@@ -566,19 +458,25 @@ impl TestAppContext {
     /// # Panics
     ///
     /// Panics if no global of type `G` is set. Use [`TestAppContext::try_read_global`] when it might not be.
-    pub fn read_global<G: Global, R>(&self, read: impl FnOnce(&G, &App) -> R) -> R {
+    #[allow(deprecated)]
+    pub fn read_global<G: crate::Global, R>(&self, read: impl FnOnce(&G, &App) -> R) -> R {
         let app = self.app.borrow();
         read(app.global(), &app)
     }
 
     /// Runs `read` with the global of type `G` if it is set, and returns `None` otherwise.
-    pub fn try_read_global<G: Global, R>(&self, read: impl FnOnce(&G, &App) -> R) -> Option<R> {
+    #[allow(deprecated)]
+    pub fn try_read_global<G: crate::Global, R>(
+        &self,
+        read: impl FnOnce(&G, &App) -> R,
+    ) -> Option<R> {
         let lock = self.app.borrow();
         Some(read(lock.try_global()?, &lock))
     }
 
     /// Sets the global of type `G`, replacing any previous value.
-    pub fn set_global<G: Global>(&mut self, global: G) {
+    #[allow(deprecated)]
+    pub fn set_global<G: crate::Global>(&mut self, global: G) {
         let mut lock = self.app.borrow_mut();
         lock.update(|cx| cx.set_global(global))
     }
@@ -588,7 +486,12 @@ impl TestAppContext {
     /// # Panics
     ///
     /// Panics if no global of type `G` is set.
-    pub fn update_global<G: Global, R>(&mut self, update: impl FnOnce(&mut G, &mut App) -> R) -> R {
+    #[allow(deprecated)]
+    pub fn update_global<G: crate::Global, R>(
+        &mut self,
+        update: impl FnOnce(&mut G, &mut App) -> R,
+    ) -> R {
+        use crate::BorrowAppContext;
         let mut lock = self.app.borrow_mut();
         lock.update(|cx| cx.update_global(update))
     }
@@ -633,8 +536,8 @@ impl TestAppContext {
     /// Sends each keystroke in a space-separated list to `window`, then runs pending tasks.
     ///
     /// Each part is parsed as in [`TestAppWindow::simulate_keystroke`](crate::TestAppWindow::simulate_keystroke).
-    /// The space bar is the key `"space"`, which can't appear in this list, because
-    /// a space separates keystrokes. Two spaces in a row send an empty keystroke.
+    /// Use `"space"` for the space bar, as in `"a space b"`. A literal space separates
+    /// keystrokes, and two consecutive spaces send an empty keystroke.
     ///
     /// # Panics
     ///
@@ -691,7 +594,7 @@ impl TestAppContext {
             .clone()
     }
 
-    /// Returns a stream that yields `()` each time `entity` notifies.
+    /// Returns a stream that yields `()` for each delivered notification from `entity`.
     ///
     /// The stream ends when the entity is released.
     pub fn notifications<T: 'static>(
@@ -732,12 +635,11 @@ impl TestAppContext {
         rx
     }
 
-    /// Waits until `predicate` returns `true` for `entity`, checking after each notification.
+    /// Checks `predicate` on the first poll, and then again after each notification from `entity`.
     ///
     /// # Panics
     ///
-    /// Panics if the predicate isn't true within 3 seconds of simulated time, or if
-    /// the entity is released while waiting.
+    /// Panics if the predicate hasn't succeeded when the three-second simulated timer fires.
     pub async fn condition<T: 'static>(
         &mut self,
         entity: &Entity<T>,
@@ -1116,7 +1018,8 @@ impl VisualTestContext {
 
     /// Sends `event` to the window as platform input, then runs pending tasks.
     ///
-    /// Call [`VisualTestContext::draw`] first, so that hit tests see the current layout.
+    /// Hit testing uses the window's last rendered frame. Draw the root view before sending
+    /// input if its layout has changed.
     pub fn simulate_event<E: InputEvent>(&mut self, event: E) {
         self.test_window(self.window)
             .simulate_input(event.to_platform_input());
@@ -1184,7 +1087,21 @@ impl VisualTestContext {
     }
 }
 
-impl AppContext for VisualTestContext {
+impl crate::app_borrow::UpgradeApp for VisualTestContext {
+    fn upgrade(&self) -> impl crate::app_borrow::BorrowApp {
+        self.app.clone()
+    }
+
+    fn upgrade_mut(&mut self) -> impl crate::app_borrow::BorrowAppMut {
+        self.app.clone()
+    }
+}
+
+impl AppContext for VisualTestContext {}
+impl ImpliedAppWindow for VisualTestContext {}
+impl ImpliedAppTask for VisualTestContext {}
+impl ImpliedAppGlobals for VisualTestContext {}
+impl AppContextEntity for VisualTestContext {
     fn new<T: 'static>(&mut self, build_entity: impl FnOnce(&mut Context<T>) -> T) -> Entity<T> {
         self.window
             .update(&mut self.cx, |_, _, cx| cx.new(build_entity))
@@ -1218,13 +1135,6 @@ impl AppContext for VisualTestContext {
         self.cx.update_entity(handle, update)
     }
 
-    fn as_mut<'a, T>(&'a mut self, handle: &Entity<T>) -> super::GpuiBorrow<'a, T>
-    where
-        T: 'static,
-    {
-        self.cx.as_mut(handle)
-    }
-
     fn read_entity<T, R>(&self, handle: &Entity<T>, read: impl FnOnce(&T, &App) -> R) -> R
     where
         T: 'static,
@@ -1232,7 +1142,7 @@ impl AppContext for VisualTestContext {
         self.cx.read_entity(handle, read)
     }
 
-    fn notify(&mut self, entity_id: EntityId) {
+    fn notify(&mut self, entity_id: impl AsEntityId) {
         self.cx.notify(entity_id)
     }
 
@@ -1242,58 +1152,6 @@ impl AppContext for VisualTestContext {
         EventType: 'static,
     {
         self.cx.emit(entity, event)
-    }
-
-    fn update_window<T, F>(&mut self, window: AnyWindowHandle, f: F) -> Result<T>
-    where
-        F: FnOnce(AnyView, &mut Window, &mut App) -> T,
-    {
-        self.cx.update_window(window, f)
-    }
-
-    fn with_window<R>(
-        &mut self,
-        entity_id: EntityId,
-        f: impl FnOnce(&mut Window, &mut App) -> R,
-    ) -> Option<R> {
-        self.cx.with_window(entity_id, f)
-    }
-
-    fn read_window<T, R>(
-        &self,
-        window: &WindowHandle<T>,
-        read: impl FnOnce(Entity<T>, &App) -> R,
-    ) -> Result<R>
-    where
-        T: 'static,
-    {
-        self.cx.read_window(window, read)
-    }
-
-    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
-    where
-        R: Send + 'static,
-    {
-        self.cx.background_spawn(future)
-    }
-
-    fn read_global<G, R>(&self, callback: impl FnOnce(&G, &App) -> R) -> R
-    where
-        G: Global,
-    {
-        self.cx.read_global(callback)
-    }
-
-    fn insert_global_entity<T: 'static>(&mut self, entity: Entity<T>) {
-        self.cx.insert_global_entity(entity)
-    }
-
-    fn remove_global_entity<T: 'static>(&mut self, entity: &Entity<T>) {
-        self.cx.remove_global_entity(entity)
-    }
-
-    fn global_entities<T: 'static>(&self) -> impl Iterator<Item = Entity<T>> {
-        self.cx.global_entities()
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::{App, AppContext, GpuiBorrow, VisualContext, Window, seal::Sealed};
+use crate::{App, GpuiBorrow, VisualContext, Window, context::*, seal::Sealed};
 use anyhow::{Context as _, Result};
 use collections::FxHashSet;
 use derive_more::{Deref, DerefMut};
@@ -27,8 +27,8 @@ use collections::HashMap;
 slotmap::new_key_type! {
     /// Identifies an entity within the app.
     ///
-    /// Two entities never share an id, even after one has been released and its slot is reused. Get the
-    /// id of a handle with [`Entity::entity_id`] or [`AnyEntity::entity_id`].
+    /// The id includes a slot and its generation, so reusing a slot normally gives the new entity a
+    /// different id. Get the id of a handle with [`Entity::entity_id`] or [`AnyEntity::entity_id`].
     pub struct EntityId;
 }
 
@@ -41,10 +41,8 @@ impl From<u64> for EntityId {
 impl EntityId {
     /// Returns the id as a [`NonZeroU64`](std::num::NonZeroU64).
     ///
-    /// # Panics
-    ///
-    /// Panics if the id's value is zero. GPUI never assigns that value, but an id built from `0` with
-    /// `From<u64>` does have it.
+    /// The encoded slot-map key has a nonzero generation, even when the id was constructed with
+    /// `From<u64>`.
     pub fn as_non_zero_u64(self) -> NonZeroU64 {
         NonZeroU64::new(self.0.as_ffi()).unwrap()
     }
@@ -58,6 +56,19 @@ impl EntityId {
 impl Display for EntityId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.as_u64())
+    }
+}
+
+/// Exposes a consistent api for accessing an entity's id across raw valid, typed entity, anonymized any-entity.
+/// Primarily useful to allow any of the implementing types as inputs to functions that take an [`EntityId`].
+pub trait AsEntityId {
+    /// Returns the id associated with this entity.
+    fn entity_id(&self) -> EntityId;
+}
+
+impl AsEntityId for EntityId {
+    fn entity_id(&self) -> EntityId {
+        *self
     }
 }
 
@@ -250,6 +261,38 @@ impl<T> Drop for Lease<T> {
 #[derive(Deref, DerefMut)]
 pub(crate) struct Slot<T>(Entity<T>);
 
+/// Anonymizing enum which accepts a prebuilt/existing [`Entity`] or the context-parameterized constructor for one.
+pub enum EntityBuilder<T> {
+    /// An entity that has already been created.
+    Existing(Entity<T>),
+    /// The context-constructor to make an entity when the builder is collapsed.
+    Constructor(Box<dyn FnOnce(&mut Context<'_, T>) -> T>),
+}
+impl<T> From<Entity<T>> for EntityBuilder<T> {
+    fn from(value: Entity<T>) -> Self {
+        Self::Existing(value)
+    }
+}
+impl<T: Default + 'static> Default for EntityBuilder<T> {
+    fn default() -> Self {
+        Self::new(|_| T::default())
+    }
+}
+impl<T: 'static> EntityBuilder<T> {
+    /// Boxes the provided constructor for execution sometime later.
+    pub fn new(builder: impl FnOnce(&mut Context<'_, T>) -> T + 'static) -> Self {
+        Self::Constructor(Box::new(builder))
+    }
+
+    /// Collapses the builder into the existing entity or creating a new one.
+    pub fn build(self, cx: &mut App) -> Entity<T> {
+        match self {
+            Self::Existing(entity) => entity,
+            Self::Constructor(builder) => cx.new(builder),
+        }
+    }
+}
+
 /// A handle to an entity whose type is erased.
 ///
 /// Like [`Entity`], an `AnyEntity` keeps the entity alive. Use [`AnyEntity::downcast`] to get a typed
@@ -258,7 +301,7 @@ pub(crate) struct Slot<T>(Entity<T>);
 /// # Examples
 ///
 /// ```
-/// # use gpui::{AppContext, TestApp};
+/// # use gpui::{context::*, TestApp};
 /// # let mut app = TestApp::new();
 /// # app.update(|cx| {
 /// let number = cx.new(|_cx| 7_u32);
@@ -276,6 +319,13 @@ pub struct AnyEntity {
     entity_map: Weak<RwLock<EntityRefCounts>>,
     #[cfg(any(test, feature = "leak-detection"))]
     handle_id: HandleId,
+}
+
+impl AsEntityId for AnyEntity {
+    #[inline]
+    fn entity_id(&self) -> EntityId {
+        self.entity_id
+    }
 }
 
 impl AnyEntity {
@@ -298,12 +348,6 @@ impl AnyEntity {
                 .handle_created(id, Some(type_name)),
             entity_map,
         }
-    }
-
-    /// Returns the id of the entity.
-    #[inline]
-    pub fn entity_id(&self) -> EntityId {
-        self.entity_id
     }
 
     /// Returns the [`TypeId`](std::any::TypeId) of the type the entity was created with.
@@ -442,16 +486,16 @@ impl std::fmt::Debug for AnyEntity {
 /// [`Entity::read`], change it with [`Entity::update`], and call [`Entity::downgrade`] for a
 /// [`WeakEntity`] that doesn't keep it alive.
 ///
-/// Cloning is cheap. The clone is another handle to the same value, and two handles compare equal
-/// when they refer to the same entity.
+/// Cloning creates another handle to the same value. Within an app, handles compare equal when
+/// they refer to the same entity. Equality compares only entity IDs, which can collide across apps.
 ///
-/// When the last strong handle is dropped, GPUI releases the value at the end of the current update.
+/// When the last strong handle is dropped, GPUI releases the value during the next effect flush.
 /// See [ownership and data flow](crate::_documentation::concepts::ownership) for the model.
 ///
 /// # Examples
 ///
 /// ```
-/// # use gpui::{AppContext, Entity, TestApp};
+/// # use gpui::{context::*, Entity, TestApp};
 /// struct Counter {
 ///     count: usize,
 /// }
@@ -471,6 +515,12 @@ pub struct Entity<T> {
     #[deref_mut]
     pub(crate) any_entity: AnyEntity,
     pub(crate) entity_type: PhantomData<fn(T) -> T>,
+}
+
+impl<T> AsEntityId for Entity<T> {
+    fn entity_id(&self) -> EntityId {
+        self.any_entity.entity_id()
+    }
 }
 
 impl<T> Sealed for Entity<T> {}
@@ -495,7 +545,7 @@ impl<T: 'static> Entity<T> {
 
     /// Returns the id of the entity.
     ///
-    /// Two handles have the same id exactly when they refer to the same entity.
+    /// Compare ids within the same app. Different apps can assign the same id.
     #[inline]
     pub fn entity_id(&self) -> EntityId {
         self.any_entity.entity_id
@@ -532,7 +582,7 @@ impl<T: 'static> Entity<T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// # let mut app = TestApp::new();
     /// # app.update(|cx| {
     /// let name = cx.new(|_cx| String::from("GPUI"));
@@ -554,7 +604,7 @@ impl<T: 'static> Entity<T> {
     /// Use this when the callback needs the app as well as the value. It works with any [`AppContext`],
     /// including [`Context`] and [`AsyncApp`](crate::AsyncApp). It panics in the same cases as [`Entity::read`].
     #[inline]
-    pub fn read_with<R, C: AppContext>(&self, cx: &C, f: impl FnOnce(&T, &App) -> R) -> R {
+    pub fn read_with<R, C: AppContextEntity>(&self, cx: &C, f: impl FnOnce(&T, &App) -> R) -> R {
         cx.read_entity(self, f)
     }
 
@@ -576,7 +626,7 @@ impl<T: 'static> Entity<T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// struct Counter {
     ///     count: usize,
     /// }
@@ -595,7 +645,7 @@ impl<T: 'static> Entity<T> {
     /// # });
     /// ```
     #[inline]
-    pub fn update<R, C: AppContext>(
+    pub fn update<R, C: AppContextEntity>(
         &self,
         cx: &mut C,
         update: impl FnOnce(&mut T, &mut Context<T>) -> R,
@@ -608,8 +658,13 @@ impl<T: 'static> Entity<T> {
     /// The guard borrows `cx` for as long as it lives. When the guard is dropped, the entity is notified,
     /// as if you had called [`Context::notify`]. Use [`Entity::update`] when the change needs a
     /// [`Context`].
+    ///
+    /// # Panics
+    ///
+    /// An async or test context can reject direct mutable borrows. Use [`Entity::update`] in those
+    /// contexts.
     #[inline]
-    pub fn as_mut<'a, C: AppContext>(&self, cx: &'a mut C) -> GpuiBorrow<'a, T> {
+    pub fn as_mut<'a, C: AppContextBorrowEntity>(&self, cx: &'a mut C) -> GpuiBorrow<'a, T> {
         cx.as_mut(self)
     }
 
@@ -618,7 +673,7 @@ impl<T: 'static> Entity<T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// # let mut app = TestApp::new();
     /// # app.update(|cx| {
     /// let name = cx.new(|_cx| String::from("draft"));
@@ -626,7 +681,7 @@ impl<T: 'static> Entity<T> {
     /// assert_eq!(name.read(cx), "published");
     /// # });
     /// ```
-    pub fn write<C: AppContext>(&self, cx: &mut C, value: T) {
+    pub fn write<C: AppContextEntity>(&self, cx: &mut C, value: T) {
         self.update(cx, |entity, cx| {
             *entity = value;
             cx.notify();
@@ -713,13 +768,14 @@ pub struct AnyWeakEntity {
     entity_ref_counts: Weak<RwLock<EntityRefCounts>>,
 }
 
-impl AnyWeakEntity {
-    /// Returns the id of the entity this handle refers to.
+impl AsEntityId for AnyWeakEntity {
     #[inline]
-    pub fn entity_id(&self) -> EntityId {
+    fn entity_id(&self) -> EntityId {
         self.entity_id
     }
+}
 
+impl AnyWeakEntity {
     /// Returns whether [`AnyWeakEntity::upgrade`] would succeed now.
     ///
     /// Returns `false` once the last strong handle has been dropped, even before GPUI has released the
@@ -768,13 +824,13 @@ impl AnyWeakEntity {
     /// a strong handle makes the check fail. The check needs the leak detector, which is enabled in tests
     /// and with the `leak-detection` feature.
     ///
-    /// GPUI releases an entity when the update that dropped its last handle finishes. Run an update before
-    /// you call this, as the example does.
+    /// GPUI releases the value during an effect flush. Run an update after dropping the last handle
+    /// before calling this, as the example does.
     ///
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// # struct Document;
     /// # let mut app = TestApp::new();
     /// let document = app.update(|cx| cx.new(|_cx| Document));
@@ -798,8 +854,7 @@ impl AnyWeakEntity {
     /// # Panics
     ///
     /// - Panics if any strong handles to the entity are still alive.
-    /// - Panics if the entity was dropped in the current update. Its resources are kept until that update
-    ///   finishes.
+    /// - Panics if the entity is still waiting for an effect flush to release its value.
     #[cfg(any(test, feature = "leak-detection"))]
     pub fn assert_released(&self) {
         self.entity_ref_counts
@@ -906,6 +961,12 @@ pub struct WeakEntity<T> {
     entity_type: PhantomData<fn(T) -> T>,
 }
 
+impl<T> AsEntityId for WeakEntity<T> {
+    fn entity_id(&self) -> EntityId {
+        self.any_entity.entity_id()
+    }
+}
+
 impl<T> std::fmt::Debug for WeakEntity<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct(type_name::<Self>())
@@ -947,7 +1008,7 @@ impl<T: 'static> WeakEntity<T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AppContext, TestApp};
+    /// # use gpui::{context::*, TestApp};
     /// struct Counter {
     ///     count: usize,
     /// }
@@ -972,7 +1033,7 @@ impl<T: 'static> WeakEntity<T> {
         update: impl FnOnce(&mut T, &mut Context<T>) -> R,
     ) -> Result<R>
     where
-        C: AppContext,
+        C: AppContextEntity,
     {
         let entity = self.upgrade().context("entity released")?;
         Ok(cx.update_entity(&entity, update))
@@ -988,7 +1049,7 @@ impl<T: 'static> WeakEntity<T> {
         update: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
     ) -> Result<R>
     where
-        C: AppContext,
+        C: AppContextEntity + AppContextWindow,
     {
         let entity = self.upgrade().context("entity released")?;
         cx.with_window(entity.entity_id(), |window, app| {
@@ -1002,7 +1063,7 @@ impl<T: 'static> WeakEntity<T> {
     /// Use this when you only need to read the value. It works with any [`AppContext`].
     pub fn read_with<C, R>(&self, cx: &C, read: impl FnOnce(&T, &App) -> R) -> Result<R>
     where
-        C: AppContext,
+        C: AppContextEntity,
     {
         let entity = self.upgrade().context("entity released")?;
         Ok(cx.read_entity(&entity, read))

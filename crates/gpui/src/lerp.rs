@@ -1,7 +1,7 @@
 //! Lerp trait defines behaviour for interpolating between two values of the same type.
 use crate::{
     AbsoluteLength, Background, Bounds, Corners, DefiniteLength, DevicePixels, Edges, Fill, Length,
-    Percentage, Pixels, Point, Radians, Relative, Rems, RingColor, Size, colors::Colors,
+    Percentage, Pixels, Point, Radians, Relative, Rems, RingColor, Size,
 };
 use palette::{
     Hsla, IntoColor, Oklab, Oklaba,
@@ -91,7 +91,6 @@ struct_lerps!(
     Corners<T> { top_left, top_right, bottom_right, bottom_left },
     Bounds<T> { origin, size },
     Rgba { color, alpha },
-    Colors { text, selected_text, background, disabled, selected, border, separator, container }
 );
 
 macro_rules! tuple_struct_lerps {

@@ -8,6 +8,7 @@
 //!
 //! On macOS, haptics are delivered via `NSHapticFeedbackManager`. On other
 //! platforms, the calls are currently no-ops.
+#![allow(deprecated)]
 
 #[path = "../shared/prelude.rs"]
 mod example_prelude;

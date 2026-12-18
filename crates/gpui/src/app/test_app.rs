@@ -43,11 +43,11 @@
 //! ```
 
 use crate::{
-    AnyWindowHandle, App, AppCell, AppContext, AssetRegistry, AsyncApp, BackgroundExecutor,
-    BorrowAppContext, Bounds, ClipboardItem, Context, Entity, ForegroundExecutor, Global,
-    InputEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Platform, PlatformTextSystem, Point, Render, RequestFrameOptions, Size, Task, TestDispatcher,
-    TestPlatform, TextSystem, Window, WindowBounds, WindowHandle, WindowOptions, app::GpuiMode,
+    AnyWindowHandle, App, AppCell, AssetRegistry, AsyncApp, BackgroundExecutor, Bounds,
+    ClipboardItem, Context, Entity, ForegroundExecutor, InputEvent, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Platform, PlatformTextSystem, Point,
+    Render, RequestFrameOptions, Size, Task, TestDispatcher, TestPlatform, TextSystem, Window,
+    WindowBounds, WindowHandle, WindowOptions, app::GpuiMode, context::*,
 };
 use std::{future::Future, rc::Rc, sync::Arc, time::Duration};
 
@@ -128,7 +128,7 @@ impl TestApp {
 
         let app = App::new_app(
             platform.clone(),
-            AssetRegistry::from(asset_source).into(),
+            AssetRegistry::from(asset_source),
             http_client,
         );
         app.borrow_mut().mode = GpuiMode::test();
@@ -352,12 +352,14 @@ impl TestApp {
     }
 
     /// Returns whether a global of type `G` is set.
-    pub fn has_global<G: Global>(&self) -> bool {
+    #[allow(deprecated)]
+    pub fn has_global<G: crate::Global>(&self) -> bool {
         self.read(|cx| cx.has_global::<G>())
     }
 
     /// Sets the global of type `G`, replacing any previous value, then runs pending tasks.
-    pub fn set_global<G: Global>(&mut self, global: G) {
+    #[allow(deprecated)]
+    pub fn set_global<G: crate::Global>(&mut self, global: G) {
         self.update(|cx| cx.set_global(global));
     }
 
@@ -366,7 +368,8 @@ impl TestApp {
     /// # Panics
     ///
     /// Panics if no global of type `G` is set. Check with [`TestApp::has_global`] first.
-    pub fn read_global<G: Global, R>(&self, f: impl FnOnce(&G, &App) -> R) -> R {
+    #[allow(deprecated)]
+    pub fn read_global<G: crate::Global, R>(&self, f: impl FnOnce(&G, &App) -> R) -> R {
         self.read(|cx| f(cx.global(), cx))
     }
 
@@ -375,7 +378,12 @@ impl TestApp {
     /// # Panics
     ///
     /// Panics if no global of type `G` is set.
-    pub fn update_global<G: Global, R>(&mut self, f: impl FnOnce(&mut G, &mut App) -> R) -> R {
+    #[allow(deprecated)]
+    pub fn update_global<G: crate::Global, R>(
+        &mut self,
+        f: impl FnOnce(&mut G, &mut App) -> R,
+    ) -> R {
+        use crate::BorrowAppContext;
         self.update(|cx| cx.update_global(f))
     }
 
@@ -609,9 +617,9 @@ impl<V: 'static + Render> TestAppWindow<V> {
 
     /// Sends each keystroke in a space-separated list, in order, then runs pending tasks after each one.
     ///
-    /// Each part is parsed as in [`TestAppWindow::simulate_keystroke`]. A space
-    /// character in the list is a separator, so use `simulate_keystroke("space")` to
-    /// press the space bar. Two spaces in a row send an empty keystroke.
+    /// Each part is parsed as in [`TestAppWindow::simulate_keystroke`]. Use the
+    /// token `space` for the space bar, as in `"tab space"`. A literal space is a
+    /// separator, and two spaces in a row leave an empty part.
     ///
     /// # Panics
     ///
@@ -645,12 +653,11 @@ impl<V: 'static + Render> TestAppWindow<V> {
         }
     }
 
-    /// Types `input` by sending one keystroke per character, then runs pending tasks.
+    /// Types `input` by sending one keystroke per character and running pending tasks after each.
     ///
-    /// Each character is sent as a keystroke whose key is that character, so text
-    /// inputs receive the text. Uppercase letters are sent with shift held. A space
-    /// is sent with the key `" "`, not `"space"`, so a binding for `space` doesn't
-    /// match it. Use [`TestAppWindow::simulate_keystroke`] for named keys.
+    /// Each character goes through the keystroke parser. ASCII uppercase letters are sent
+    /// as lowercase keys with Shift held. A literal space has the key `" "`. To trigger a
+    /// binding for the named `space` key, use [`TestAppWindow::simulate_keystroke`].
     ///
     /// # Example
     ///
@@ -905,6 +912,37 @@ mod tests {
         app.update(|cx| cx.shutdown());
     }
 
+    #[test]
+    fn async_window_access_handles_a_busy_or_released_app() {
+        let mut app = TestApp::new();
+        let window = app.open_window(Counter::new);
+        let handle = window.handle();
+        let id = window.root().entity_id();
+        let mut async_app = app.to_async();
+        let mut async_window =
+            crate::AsyncWindowContext::new_context(async_app.clone(), handle.into());
+
+        app.update(|_| {
+            assert!(
+                async_app
+                    .update_window(handle.into(), |_, _, _| ())
+                    .is_err()
+            );
+            assert!(async_window.with_window(id, |_, _| ()).is_none());
+        });
+        assert!(async_window.update(|_, _| ()).is_ok());
+
+        drop(window);
+        drop(app);
+        assert!(
+            async_window
+                .update_window(handle.into(), |_, _, _| ())
+                .is_err()
+        );
+        assert!(async_app.with_window(id, |_, _| ()).is_none());
+        assert!(async_window.read_window(&handle, |_, _| ()).is_err());
+    }
+
     struct MoveInvalidator;
 
     impl Render for MoveInvalidator {
@@ -1063,11 +1101,12 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn test_globals() {
         let mut app = TestApp::new();
 
         struct MyGlobal(String);
-        impl Global for MyGlobal {}
+        impl crate::Global for MyGlobal {}
 
         assert!(!app.has_global::<MyGlobal>());
 

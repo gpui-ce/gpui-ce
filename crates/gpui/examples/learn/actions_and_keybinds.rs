@@ -1,6 +1,6 @@
 //! Bind typed actions to keyboard shortcuts in a focused view.
 //! Press Space to increment the counter and Backspace to reset it.
-
+#![allow(deprecated)]
 #![cfg_attr(target_family = "wasm", no_main)]
 
 use gpui::colors::Colors;

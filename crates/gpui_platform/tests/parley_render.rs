@@ -5,8 +5,8 @@ use gpui::VisualTestAppContext;
 #[cfg(target_family = "wasm")]
 use gpui::{App, ApplicationHandle, Bounds, WindowBounds, WindowOptions, size};
 use gpui::{
-    AppContext as _, Context, Div, FontWeight, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div, px, rgb, white,
+    Context, Div, FontWeight, IntoElement, ParentElement as _, Render, Styled as _, Window,
+    context::AppContextEntity as _, div, px, rgb, white,
 };
 #[cfg(not(target_family = "wasm"))]
 use image::{Rgba, RgbaImage};

@@ -5,6 +5,7 @@
 //! 1. Flexbox - Row and column layouts with alignment
 //! 2. Grid - Two-dimensional layouts with spans
 //! 3. Common patterns - Sidebar, header/footer, centering
+#![allow(deprecated)]
 
 #[path = "../common/mod.rs"]
 mod common;

@@ -64,6 +64,7 @@ derive_more = { version = "2.1", features = [
   "mul",
   "mul_assign",
   "not",
+  "debug",
 ] }
 dunce = "1.0"
 fontique = { version = "0.14.0", default-features = false }
@@ -81,7 +82,7 @@ parking_lot = "0.13"
 phf = { version = "0.14", features = ["macros"] }
 postage = { version = "0.5", features = ["futures-traits"] }
 proptest = { version = "1.12", features = ["attr-macro"] }
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1.0", features = ["serde"] }
 profiling = "1"
 rand = "0.10"
 regex = "1"

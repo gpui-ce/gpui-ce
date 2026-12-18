@@ -1,11 +1,13 @@
 mod clock;
 mod executor;
+#[cfg(any(test, feature = "test-support"))]
 mod test_scheduler;
 #[cfg(test)]
 mod tests;
 
 pub use clock::*;
 pub use executor::*;
+#[cfg(any(test, feature = "test-support"))]
 pub use test_scheduler::*;
 
 use async_task::Runnable;
@@ -131,6 +133,7 @@ pub trait Scheduler: Send + Sync {
     /// with [`Task::downcast`] to recover the closure's concrete return type.
     fn spawn_dedicated(self: Arc<Self>, f: DedicatedFn) -> Task<Box<dyn Any + Send + Sync>>;
 
+    #[cfg(any(test, feature = "test-support"))]
     fn as_test(&self) -> Option<&TestScheduler> {
         None
     }

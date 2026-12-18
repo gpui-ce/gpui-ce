@@ -5,6 +5,7 @@
 //! 1. Interactive states - hover, active, focus, focus_visible
 //! 2. Conditional styling - when, when_some, map
 //! 3. Theming patterns - using Colors for consistent styling
+#![allow(deprecated)]
 
 use gpui::colors::Colors;
 use gpui::{

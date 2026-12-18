@@ -1,6 +1,8 @@
 #![cfg(feature = "test-support")]
 
-use gpui::{App, AppContext, Context, Render, TestAppContext, Window, WindowOptions, div};
+use gpui::{
+    App, Context, Render, TestAppContext, Window, WindowOptions, context::AppContextEntity, div,
+};
 use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

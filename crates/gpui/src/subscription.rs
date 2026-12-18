@@ -202,12 +202,13 @@ impl std::fmt::Debug for Subscription {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Global, TestApp};
+    use crate::TestApp;
 
     #[test]
+    #[allow(deprecated)]
     fn test_unsubscribe_during_callback_with_insert() {
         struct TestGlobal;
-        impl Global for TestGlobal {}
+        impl crate::Global for TestGlobal {}
 
         let mut app = TestApp::new();
         app.set_global(TestGlobal);
@@ -256,9 +257,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn test_callback_dropped_by_earlier_callback_does_not_fire() {
         struct TestGlobal;
-        impl Global for TestGlobal {}
+        impl crate::Global for TestGlobal {}
 
         let mut app = TestApp::new();
         app.set_global(TestGlobal);
@@ -342,9 +344,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn test_self_drop_during_callback() {
         struct TestGlobal;
-        impl Global for TestGlobal {}
+        impl crate::Global for TestGlobal {}
 
         let mut app = TestApp::new();
         app.set_global(TestGlobal);
@@ -371,9 +374,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn test_subscription_drop() {
         struct TestGlobal;
-        impl Global for TestGlobal {}
+        impl crate::Global for TestGlobal {}
 
         let mut app = TestApp::new();
         app.set_global(TestGlobal);

@@ -1,6 +1,6 @@
 //! Scroll through 10,000 rows with a virtualized list.
 //! Each row has the same height, and GPUI requests the ranges needed for the viewport.
-
+#![allow(deprecated)]
 #![cfg_attr(target_family = "wasm", no_main)]
 
 use gpui::colors::Colors;

@@ -1,7 +1,7 @@
 mod root_background;
 
 use crate::{
-    AssetRegistry, DevicePixels, IsZero, RenderImage, Result, SharedString, Size,
+    App, AssetEntry, DevicePixels, IsZero, RenderImage, Result, SharedString, Size,
     swap_rgba_pa_to_bgra,
 };
 use collections::HashMap;
@@ -82,7 +82,10 @@ fn select_emoji_font(
     None
 }
 
-/// When rendering SVGs, we render them at twice the size to get a higher-quality result.
+/// The multiplier used when [`SvgRenderer::render_parsed`] rasterizes a scale-factor request.
+///
+/// The SVG is drawn at this multiple of the requested size and tagged with the same factor. It is
+/// then displayed at the requested logical size, with smoother edges.
 pub const SMOOTH_SVG_SCALE_FACTOR: f32 = 2.;
 
 #[derive(Clone, PartialEq, Hash, Eq)]
@@ -92,17 +95,22 @@ pub struct RenderSvgParams {
     pub size: Size<DevicePixels>,
 }
 
+/// Parses and rasterizes SVG documents, resolving their fonts from the app's [`crate::AssetRegistry`].
+///
+/// The app holds one, and [`crate::App::svg_renderer`] returns it. The renderer looks for
+/// `fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf` and `fonts/lilex/Lilex-Regular.ttf` in the registry
+/// and loads each as a font. It logs a warning when one is missing, and falls back to system emoji
+/// fonts for emoji.
 #[derive(Clone)]
-/// A struct holding everything necessary to render SVGs.
 pub struct SvgRenderer {
-    asset_registry: Arc<AssetRegistry>,
     usvg_options: Arc<usvg::Options>,
-    font_resolver: Arc<SvgFontResolver>,
+    font_resolver: Arc<dyn usvg::FontResolver>,
 }
 
 /// Resolves SVG text fonts against the system fonts plus GPUI's bundled fonts.
+#[derive(Default)]
 struct SvgFontResolver {
-    asset_registry: Arc<AssetRegistry>,
+    bundled_font_entries: Vec<(&'static str, AssetEntry)>,
     // Built on first use rather than eagerly at construction time. This avoids
     // the expensive deep-clone of the system font database for code paths that
     // never render SVG text (e.g. tests).
@@ -188,7 +196,12 @@ impl SvgFontResolver {
 
         self.fonts.get_or_init(|| {
             let mut db = SYSTEM_FONT_DB.clone();
-            load_bundled_fonts(&self.asset_registry, &mut db);
+            for (path, entry) in &self.bundled_font_entries {
+                match entry.load() {
+                    Some(data) => db.load_font_data(data.into_owned()),
+                    None => log::warn!("Bundled font not found: {path}"),
+                }
+            }
             fix_generic_font_families(&mut db);
             SvgFonts::new(db)
         })
@@ -246,22 +259,22 @@ impl usvg::FontResolver for SvgFontResolver {
 /// A parsed SVG document that can be rasterized at any scale.
 ///
 /// Produced by [`SvgRenderer::parse_svg`] and rasterized by
-/// [`SvgRenderer::render_parsed`]. Parsing resolves fonts and converts text
-/// to paths, so callers that need to rasterize the same SVG at multiple
-/// scales should retain this value to avoid re-paying the parse cost.
+/// [`SvgRenderer::render_parsed`]. Parsing resolves fonts and converts text to paths. Retain this
+/// value when the same SVG will be rasterized at several scales so that the parse cost is paid
+/// only once.
 pub struct ParsedSvg {
     tree: usvg::Tree,
     background: Option<Color>,
 }
 
-/// The size in which to rasterize the SVG.
+/// The size at which [`SvgRenderer::render_parsed`] rasterizes an SVG.
 #[derive(Clone, Copy)]
 pub enum SvgSize {
-    /// A width in device pixels. The SVG retains its aspect ratio.
+    /// A width in device pixels. The height follows the SVG's aspect ratio.
     Size(Size<DevicePixels>),
-    /// An exact width and height in device pixels.
+    /// An exact width and height in device pixels. The SVG is stretched if the ratio differs.
     ExactSize(Size<DevicePixels>),
-    /// A logical scaling factor to apply to the size provided by the SVG.
+    /// A multiple of the SVG's own size, in logical pixels. `1.0` is the natural size.
     ScaleFactor(f32),
 }
 
@@ -271,15 +284,35 @@ impl From<f32> for SvgSize {
     }
 }
 
+impl Default for SvgRenderer {
+    fn default() -> Self {
+        Self::new(Arc::new(SvgFontResolver::default()))
+    }
+}
+
 impl SvgRenderer {
-    /// Creates a new SVG renderer with the provided asset source.
-    pub fn new(asset_registry: Arc<AssetRegistry>) -> Self {
-        let font_resolver = Arc::new(SvgFontResolver {
-            asset_registry: asset_registry.clone(),
+    /// Resolves SVG text fonts against the system fonts plus GPUI's bundled fonts.
+    ///
+    /// [`crate::Application::with_assets`] creates one for you. System fonts are scanned once per process,
+    /// the first time a font is needed.
+    pub fn new_font_resolver(cx: &App) -> Arc<dyn usvg::FontResolver> {
+        let bundled_font_entries = bundled_font_paths()
+            .into_iter()
+            .filter_map(|path| {
+                cx.get_asset(path.into())
+                    .cloned()
+                    .map(|entry| (path, entry))
+            })
+            .collect();
+        Arc::new(SvgFontResolver {
+            bundled_font_entries,
             fonts: OnceLock::new(),
-        });
+        })
+    }
+
+    /// Creates a new SVG renderer with the provided font resolver.
+    pub fn new(font_resolver: Arc<dyn usvg::FontResolver>) -> Self {
         Self {
-            asset_registry,
             usvg_options: Arc::new(usvg::Options::default()),
             font_resolver,
         }
@@ -292,7 +325,11 @@ impl SvgRenderer {
         }
     }
 
-    /// Parses SVG data into a [`ParsedSvg`] that can be rasterized at any scale.
+    /// Parses SVG bytes into a [`ParsedSvg`], which can then be rasterized at any size.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `usvg::Error` if `bytes` is not a valid SVG document.
     #[tracing::instrument(skip_all)]
     pub fn parse_svg(&self, bytes: &[u8]) -> Result<ParsedSvg, usvg::Error> {
         // Gzipped SVG: leave the decision, and any decompression, to usvg.
@@ -317,7 +354,16 @@ impl SvgRenderer {
         })
     }
 
-    /// Rasterizes a previously parsed SVG into an image buffer.
+    /// Rasterizes a parsed SVG at `size` into a [`RenderImage`].
+    ///
+    /// A scale-factor size is drawn at [`SMOOTH_SVG_SCALE_FACTOR`] times the requested size, and the
+    /// image is marked so that it displays at the logical size. `Size` and `ExactSize` use device
+    /// pixels and are not scaled further. A result larger than 8192 pixels on either side is scaled
+    /// down to fit.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `usvg::Error` if the rasterized size is zero, such as for a zero requested size.
     #[tracing::instrument(skip_all)]
     pub fn render_parsed(
         &self,
@@ -345,7 +391,27 @@ impl SvgRenderer {
         Ok(Arc::new(image))
     }
 
-    /// Renders the given bytes into an image buffer.
+    /// Parses and rasterizes `bytes` at a logical `scale_factor`, in one call.
+    ///
+    /// This is [`SvgRenderer::parse_svg`] followed by [`SvgRenderer::render_parsed`] with
+    /// [`SvgSize::ScaleFactor`]. If you need the same SVG at several sizes, parse it once and call
+    /// `render_parsed` for each size.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `usvg::Error` if `bytes` is not a valid SVG, or if the rasterized size is zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use gpui::{*, context::*};
+    /// # use std::sync::Arc;
+    /// let renderer = SvgRenderer::default();
+    /// let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"></svg>"#;
+    /// let image = renderer.render_single_frame(svg, 1.0).unwrap();
+    ///
+    /// assert_eq!(image.frame_count(), 1);
+    /// ```
     pub fn render_single_frame(
         &self,
         bytes: &[u8],
@@ -359,33 +425,32 @@ impl SvgRenderer {
         &self,
         params: &RenderSvgParams,
         bytes: Option<&[u8]>,
+        cx: &App,
     ) -> Result<Option<(Size<DevicePixels>, Vec<u8>)>> {
         anyhow::ensure!(!params.size.is_zero(), "can't render at a zero size");
 
-        let render_pixmap = |bytes| {
-            let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
-
-            // Convert the pixmap's pixels into an alpha mask.
-            let size = Size::new(
-                DevicePixels(pixmap.width() as i32),
-                DevicePixels(pixmap.height() as i32),
-            );
-            let alpha_mask = pixmap
-                .pixels()
-                .iter()
-                .map(|p| p.alpha())
-                .collect::<Vec<_>>();
-
-            Ok(Some((size, alpha_mask)))
-        };
-
-        if let Some(bytes) = bytes {
-            render_pixmap(bytes)
-        } else if let Some(bytes) = self.asset_registry.load(&params.path) {
-            render_pixmap(&bytes)
-        } else {
-            Ok(None)
+        let mut bytes = bytes.map(|bytes| std::borrow::Cow::Borrowed(bytes));
+        if bytes.is_none() {
+            let entry = cx.get_asset(params.path.clone());
+            bytes = entry.and_then(|entry| entry.load());
         }
+        let Some(bytes) = bytes else { return Ok(None) };
+        let bytes = bytes.as_ref();
+
+        let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
+
+        // Convert the pixmap's pixels into an alpha mask.
+        let size = Size::new(
+            DevicePixels(pixmap.width() as i32),
+            DevicePixels(pixmap.height() as i32),
+        );
+        let alpha_mask = pixmap
+            .pixels()
+            .iter()
+            .map(|p| p.alpha())
+            .collect::<Vec<_>>();
+
+        Ok(Some((size, alpha_mask)))
     }
 
     fn render_pixmap(&self, bytes: &[u8], size: SvgSize) -> Result<Pixmap, usvg::Error> {
@@ -440,17 +505,11 @@ fn rasterize_tree(
     Ok(pixmap)
 }
 
-fn load_bundled_fonts(asset_database: &AssetRegistry, db: &mut usvg::fontdb::Database) {
-    let font_paths = [
+fn bundled_font_paths() -> [&'static str; 2] {
+    [
         "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf",
         "fonts/lilex/Lilex-Regular.ttf",
-    ];
-    for path in font_paths {
-        match asset_database.load(path) {
-            Some(data) => db.load_font_data(data.into_owned()),
-            None => log::warn!("Bundled font not found: {path}"),
-        }
-    }
+    ]
 }
 
 // fontdb defaults generic families to Microsoft fonts ("Arial", "Times New Roman")
@@ -471,11 +530,12 @@ fn fix_generic_font_families(db: &mut usvg::fontdb::Database) {
 #[cfg(all(test, feature = "font-kit"))]
 mod tests {
     use super::*;
+    use crate::context::AppContextGlobal as _;
     use usvg::fontdb::{Database, Family, Query};
 
     #[test]
     fn renders_parsed_svg_at_requested_size() -> Result<()> {
-        let renderer = SvgRenderer::new(Arc::new(AssetRegistry::default()));
+        let renderer = SvgRenderer::default();
         let svg = renderer.parse_svg(
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="24pt" height="12pt"></svg>"#,
         )?;
@@ -488,7 +548,7 @@ mod tests {
 
     #[test]
     fn preserves_aspect_ratio_for_width_constrained_size() -> Result<()> {
-        let renderer = SvgRenderer::new(Arc::new(AssetRegistry::default()));
+        let renderer = SvgRenderer::default();
         let svg = renderer.parse_svg(
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="24pt" height="12pt"></svg>"#,
         )?;
@@ -503,7 +563,7 @@ mod tests {
 
     // Top-left pixel of an 8x8 render as straight-alpha BGRA.
     fn corner_pixel(svg: &str) -> [u8; 4] {
-        let renderer = SvgRenderer::new(Arc::new(AssetRegistry::default()));
+        let renderer = SvgRenderer::default();
         let svg = renderer.parse_svg(svg.as_bytes()).expect("parse svg");
         let size = Size::new(DevicePixels(8), DevicePixels(8));
         let image = renderer
@@ -545,18 +605,50 @@ mod tests {
     #[test]
     fn alpha_mask_ignores_root_background() -> Result<()> {
         // `svg()` icons are one-colour masks: a filled canvas would make them squares.
-        let renderer = SvgRenderer::new(Arc::new(AssetRegistry::default()));
+        let renderer = SvgRenderer::default();
         let size = Size::new(DevicePixels(8), DevicePixels(8));
         let params = RenderSvgParams {
-            path: SharedString::default(),
+            path: "icons/test.svg".into(),
             size,
         };
         let svg = with_style("background:#fff");
-        let (_, mask) = renderer
-            .render_alpha_mask(&params, Some(svg.as_bytes()))?
-            .expect("mask");
+        let (_, mask) = crate::TestApp::new().update(|cx| -> Result<_> {
+            assert!(renderer.render_alpha_mask(&params, None, cx)?.is_none());
+            let direct = renderer.render_alpha_mask(&params, Some(svg.as_bytes()), cx)?;
+            let asset = AssetEntry::PreLoaded(svg.into_bytes().into());
+            cx.extend_assets([(params.path.clone(), asset)]);
+            let from_asset = renderer.render_alpha_mask(&params, None, cx)?;
+            assert_eq!(direct, from_asset);
+            Ok(from_asset.expect("mask"))
+        })?;
         assert_eq!(mask[0], 0);
         assert_eq!(mask[mask.len() - 1], 255);
+        Ok(())
+    }
+
+    #[test]
+    fn bundled_font_is_loaded_once_on_first_svg_text() -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let loads = Arc::new(AtomicUsize::new(0));
+        let renderer = crate::TestApp::new().update(|cx| {
+            let loads = loads.clone();
+            let font = AssetEntry::from(move || {
+                loads.fetch_add(1, Ordering::Relaxed);
+                Some(std::borrow::Cow::Borrowed(gpui_fonts::IBM_PLEX.data))
+            });
+            cx.extend_assets([(SharedString::from(bundled_font_paths()[0]), font)]);
+            SvgRenderer::new(SvgRenderer::new_font_resolver(cx))
+        });
+        renderer.parse_svg(with_style("").as_bytes())?;
+        assert_eq!(loads.load(Ordering::Relaxed), 0);
+
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24"><text y="18" font-family="IBM Plex Sans">Hi</text></svg>"#;
+        for renderer in [renderer.clone(), renderer] {
+            let image = renderer.render_single_frame(svg, 1.0)?;
+            assert!(image.as_bytes(0).unwrap().iter().any(|byte| *byte != 0));
+            assert_eq!(loads.load(Ordering::Relaxed), 1);
+        }
         Ok(())
     }
 
@@ -572,7 +664,7 @@ mod tests {
         let mut db = db_with_bundled_fonts();
         fix_generic_font_families(&mut db);
         let font_resolver = SvgFontResolver {
-            asset_registry: Arc::new(AssetRegistry::default()),
+            bundled_font_entries: Vec::new(),
             fonts: OnceLock::from(SvgFonts::new(db)),
         };
         let resolvers = usvg::Resolvers {
