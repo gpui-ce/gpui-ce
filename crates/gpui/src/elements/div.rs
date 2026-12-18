@@ -5222,6 +5222,9 @@ fn handle_tooltip_check_visible_and_update(
 }
 
 /// Temporary cache of hitbox groups, written and read from during paint recursion.
+///
+/// Writes never notify: a notify would redraw every other window whose views read
+/// the groups, and those windows' paints would redraw this one in turn.
 #[derive(Default)]
 pub(crate) struct GroupHitboxes(HashMap<SharedString, SmallVec<[HitboxId; 1]>>);
 
@@ -5236,14 +5239,16 @@ impl GroupHitboxes {
 
     pub fn push(name: SharedString, hitbox_id: HitboxId, cx: &mut App) {
         let entity = cx.get_global_or_insert_default::<Self>();
-        let mut group = entity.as_mut(cx);
-        group.0.entry(name).or_default().push(hitbox_id);
+        entity.update(cx, |group, _| {
+            group.0.entry(name).or_default().push(hitbox_id);
+        });
     }
 
     pub fn pop(name: &SharedString, cx: &mut App) {
         let entity = cx.get_global_or_insert_default::<Self>();
-        let mut group = entity.as_mut(cx);
-        group.0.get_mut(name).unwrap().pop();
+        entity.update(cx, |group, _| {
+            group.0.get_mut(name).unwrap().pop();
+        });
     }
 }
 
@@ -5660,6 +5665,39 @@ mod tests {
         StyledText, TestAppContext, canvas, context::AppContextWindow, hsla, util::FluentBuilder,
     };
     use std::{cell::Cell, rc::Weak};
+
+    /// Reads the group hitboxes while rendering, as a group-hover style does,
+    /// and counts its renders.
+    struct GroupReader(Rc<Cell<usize>>);
+
+    impl Render for GroupReader {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            let _ = GroupHitboxes::get(&"group".into(), cx);
+            div()
+        }
+    }
+
+    struct Grouped;
+
+    impl Render for Grouped {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().group("group").size(px(20.)).child(div().size(px(5.)))
+        }
+    }
+
+    #[gpui::test]
+    fn painting_a_group_does_not_redraw_other_windows(cx: &mut TestAppContext) {
+        let renders = Rc::new(Cell::new(0));
+        let reader = renders.clone();
+        cx.add_window(move |_, _| GroupReader(reader));
+        cx.run_until_parked();
+        assert_eq!(renders.get(), 1);
+
+        cx.add_window(|_, _| Grouped);
+        cx.run_until_parked();
+        assert_eq!(renders.get(), 1, "painting a group redrew another window");
+    }
 
     #[gpui::test]
     fn inline_div_places_element_children_in_text_flow(cx: &mut TestAppContext) {

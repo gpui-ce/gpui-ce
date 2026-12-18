@@ -3652,7 +3652,10 @@ impl AppContextGlobal for App {
     }
 
     fn has_globals_of(&self, id: impl AnyHash) -> bool {
-        self.globals_by_id.contains_key(&GenericId::new(id))
+        // A drained or emptied group keeps its key.
+        self.globals_by_id
+            .get(&GenericId::new(id))
+            .is_some_and(|globals| !globals.is_empty())
     }
 
     fn drain_globals(&mut self, id: impl AnyHash) -> impl Iterator<Item = AnyEntity> + '_ {
@@ -3977,6 +3980,25 @@ mod test {
         rc::Rc,
         sync::Arc,
     };
+
+    #[crate::test]
+    fn has_globals_of_is_false_once_a_group_is_emptied(cx: &mut TestAppContext) {
+        struct Marker;
+        let id = std::any::TypeId::of::<Marker>();
+        cx.update(|cx| {
+            assert!(!cx.has_globals_of(id));
+            let entity = cx.new(|_| Marker);
+            cx.insert_global_by_type(entity.clone());
+            assert!(cx.has_globals_of(id));
+
+            cx.drain_globals(id).last();
+            assert!(!cx.has_globals_of(id), "drained");
+
+            cx.insert_global_by_type(entity.clone());
+            cx.remove_global_by_type(&entity);
+            assert!(!cx.has_globals_of(id), "removed");
+        });
+    }
 
     #[cfg(unix)]
     use std::os::unix::ffi::OsStringExt;

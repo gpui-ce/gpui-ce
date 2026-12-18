@@ -130,17 +130,22 @@ impl DeferredPriority {
 }
 
 /// Internal global to track the depth of deferred renders during prepaint.
+///
+/// Writes never notify: a notify would redraw every other window whose views read
+/// the stack.
 #[derive(Default)]
 pub(crate) struct DeferredPriorityStackCache(Vec<usize>);
 impl DeferredPriorityStackCache {
     pub(crate) fn push(priority: usize, cx: &mut App) {
         let entity = cx.get_global_or_insert_default::<Self>();
-        entity.as_mut(cx).0.push(priority);
+        entity.update(cx, |stack, _| stack.0.push(priority));
     }
 
     pub(crate) fn pop(cx: &mut App) {
         let entity = cx.get_global_or_insert_default::<Self>();
-        entity.as_mut(cx).0.pop();
+        entity.update(cx, |stack, _| {
+            stack.0.pop();
+        });
     }
 
     fn current_depth(cx: &App) -> Option<usize> {
@@ -255,5 +260,38 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    /// Reads the priority stack while rendering, as any view under a deferred
+    /// draw does, and counts its renders.
+    struct StackReader(std::rc::Rc<std::cell::Cell<usize>>);
+
+    impl Render for StackReader {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            let _ = super::DeferredPriorityStackCache::current_depth(cx);
+            div()
+        }
+    }
+
+    #[gpui::test]
+    fn deferred_draws_do_not_redraw_other_windows(cx: &mut TestAppContext) {
+        // The stack must exist before the reader renders, or it reads nothing.
+        cx.update(|cx| {
+            super::DeferredPriorityStackCache::push(0, cx);
+            super::DeferredPriorityStackCache::pop(cx);
+        });
+        let renders = std::rc::Rc::new(std::cell::Cell::new(0));
+        let reader = renders.clone();
+        cx.add_window(move |_, _| StackReader(reader));
+        cx.run_until_parked();
+        assert_eq!(renders.get(), 1);
+
+        cx.add_window(|_, cx| {
+            let panel = cx.new(|_| PanelView);
+            RootView { panel }
+        });
+        cx.run_until_parked();
+        assert_eq!(renders.get(), 1, "a deferred draw redrew another window");
     }
 }
