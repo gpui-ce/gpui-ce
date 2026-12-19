@@ -67,14 +67,15 @@ impl<'a, T> ops::DerefMut for Context<'a, T> {
     }
 }
 
+impl<'a, T: 'static> AsEntityId for Context<'a, T> {
+    fn entity_id(&self) -> EntityId {
+        self.entity_state.entity_id
+    }
+}
+
 impl<'a, T: 'static> Context<'a, T> {
     pub(crate) fn new_context(app: &'a mut App, entity_state: WeakEntity<T>) -> Self {
         Self { app, entity_state }
-    }
-
-    /// Returns the id of the entity this context works on.
-    pub fn entity_id(&self) -> EntityId {
-        self.entity_state.entity_id
     }
 
     /// Returns a strong handle to the entity this context works on.
@@ -412,6 +413,13 @@ impl<'a, T: 'static> Context<'a, T> {
     /// See [ownership and data flow](crate::_documentation::concepts::ownership).
     pub fn notify(&mut self) {
         self.app.notify(self.entity_state.entity_id);
+    }
+
+    /// Minimal version of [Self::notify] that doesn't cause window refresh (only causes observers to be updated).
+    pub fn notify_minimal(&mut self) {
+        self.app.push_effect(crate::Effect::Notify {
+            emitter: self.entity_id(),
+        });
     }
 
     /// Runs the future returned by `f` on the main thread, with a weak handle to this entity.
