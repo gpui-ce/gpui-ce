@@ -3607,24 +3607,26 @@ impl AppContextGlobal for App {
         id: impl AnyHash,
         should_extract: impl Fn(AnyEntity, &App) -> bool,
     ) -> Option<Vec<AnyEntity>> {
-        let id = GenericId::new(id);
-        let Some(mut globals) = self.globals_by_id.remove(&id) else {
+        let Some(mut globals) = self.globals_by_id.remove(&id as &dyn AnyHash) else {
             return None;
         };
 
         let out_iter = globals.extract_if(.., |entity| should_extract(entity.clone(), self));
         let out_vec = out_iter.collect();
 
-        self.globals_by_id.insert(id, globals);
+        if !globals.is_empty() {
+            self.globals_by_id.insert(GenericId::new(id), globals);
+        }
+
         Some(out_vec)
     }
 
     fn has_globals_of(&self, id: impl AnyHash) -> bool {
-        self.globals_by_id.contains_key(&GenericId::new(id))
+        self.globals_by_id.contains_key(&id as &dyn AnyHash)
     }
 
     fn drain_globals(&mut self, id: impl AnyHash) -> impl Iterator<Item = AnyEntity> + '_ {
-        let either = match self.globals_by_id.get_mut(&GenericId::new(id)) {
+        let either = match self.globals_by_id.get_mut(&id as &dyn AnyHash) {
             Some(mut entry) => itertools::Either::Right(entry.drain(..)),
             None => itertools::Either::Left(std::iter::empty()),
         };
@@ -3635,7 +3637,7 @@ impl AppContextGlobal for App {
         &self,
         id: impl AnyHash,
     ) -> impl Iterator<Item = crate::Entity<T>> + '_ {
-        let entries_by_id = self.globals_by_id.get(&GenericId::new(id));
+        let entries_by_id = self.globals_by_id.get(&id as &dyn AnyHash);
         let iter = entries_by_id.into_iter().flatten();
         iter.filter_map(|any| any.clone().downcast::<T>().ok())
     }

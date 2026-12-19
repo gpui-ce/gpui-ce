@@ -3,6 +3,7 @@
 use std::{
     any::{Any, TypeId},
     hash::{BuildHasher, Hash, Hasher},
+    ops::Deref,
 };
 
 // Performs a custom gpui_util hash for TypeId
@@ -12,6 +13,7 @@ fn hash_type_id(type_id: &TypeId) -> u64 {
 
 pub trait AnyHash: Any {
     fn as_any(&self) -> &dyn Any;
+    fn type_name(&self) -> &'static str;
     fn as_hash(&self) -> u64;
     fn eq_any(&self, other: &dyn AnyHash) -> bool;
     fn fmt_debug_any(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result;
@@ -22,6 +24,10 @@ where
 {
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<T>()
     }
 
     fn as_hash(&self) -> u64 {
@@ -48,7 +54,7 @@ where
     }
 
     fn fmt_debug_any(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.fmt(f)
+        T::fmt(self, f)
     }
 }
 
@@ -75,6 +81,7 @@ impl GenericId {
         Self(boxed)
     }
 }
+
 impl std::ops::Deref for GenericId {
     type Target = dyn Any;
 
@@ -82,29 +89,57 @@ impl std::ops::Deref for GenericId {
         self.0.as_any()
     }
 }
+
+// To support HashMap<GenericId, _>::get(&dyn AnyHash)
+impl std::borrow::Borrow<dyn AnyHash> for GenericId {
+    fn borrow(&self) -> &dyn AnyHash {
+        self.0.borrow()
+    }
+}
+
+// Implied impls around dyn AnyHash
 impl Hash for GenericId {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        state.write_u64(self.0.as_hash())
+        self.0.hash(state)
     }
 }
 impl PartialEq for GenericId {
     fn eq(&self, other: &Self) -> bool {
-        if self.0.as_any().type_id() != other.0.as_any().type_id() {
-            return false;
-        }
-        self.0.eq_any(&*other.0)
+        self.0.deref().eq(&*other.0)
     }
 }
 impl Eq for GenericId {}
 
+// Actual AnyHash comparisons
+impl Hash for dyn AnyHash {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.as_hash())
+    }
+}
+impl PartialEq for dyn AnyHash {
+    fn eq(&self, other: &Self) -> bool {
+        if self.as_any().type_id() != other.as_any().type_id() {
+            return false;
+        }
+        self.eq_any(other)
+    }
+}
+impl Eq for dyn AnyHash {}
+
 impl std::fmt::Debug for GenericId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("GenericId(")?;
-        self.0.as_any().type_id().fmt(f)?;
+        f.write_str(self.0.deref().type_name())?;
         f.write_str(": ")?;
         // NOTE: could use DebugTuple::field_with once https://github.com/rust-lang/rust/pull/146099 stabilizes in 1.101
         self.0.fmt_debug_any(f)?;
         f.write_str(")")?;
+        Ok(())
+    }
+}
+impl std::fmt::Debug for dyn AnyHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.fmt_debug_any(f)?;
         Ok(())
     }
 }
@@ -117,18 +152,17 @@ mod tests {
     fn test_type_ids() {
         let id_value = TypeId::of::<String>();
         let data = GenericId::new(id_value);
-        assert_eq!(data.0.as_any().type_id(), id_value.type_id());
-        assert_eq!(data.0.as_hash(), id_value.as_hash());
+        assert_eq!(data.0.deref().type_name(), "core::any::TypeId");
+        assert_eq!(data.0.deref().as_hash(), id_value.as_hash());
     }
 
     #[test]
     fn test_debug() {
         let id_value = String::from("this is some text");
-        let type_id = TypeId::of::<String>();
         let data = GenericId::new(id_value.clone());
         assert_eq!(
             format!("{data:?}"),
-            format!("GenericId({type_id:?}: {id_value:?})")
+            format!("GenericId(alloc::string::String: {id_value:?})")
         );
     }
 
@@ -137,7 +171,7 @@ mod tests {
         let value_str = "some str";
         let value_string = String::from("some string");
         // TODO: GlobalId from &str, String, SharedString does not map to the same hash value!
-        assert_ne!(GenericId::new(value_str), GenericId::new(value_string));
+        assert_ne!(&value_str as &dyn AnyHash, &value_string as &dyn AnyHash);
     }
 
     #[test]
@@ -147,5 +181,14 @@ mod tests {
             GenericId::new(GenericId::new(id_value)),
             GenericId::new(id_value)
         );
+    }
+
+    #[test]
+    fn test_partialeq_generic_dyn() {
+        use std::borrow::Borrow;
+        let value = TypeId::of::<String>();
+        let id = GenericId::new(value);
+        let borrowed: &dyn AnyHash = id.borrow();
+        assert!(borrowed.eq(&value as &dyn AnyHash));
     }
 }
