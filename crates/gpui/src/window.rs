@@ -1277,7 +1277,10 @@ impl Frame {
             .unwrap_or_default()
     }
 
-    pub(crate) fn finish(&mut self, prev_frame: &mut Self) {
+    /// Takes entries in [`prev_frame.element_states`](Self::element_states)
+    /// whose keys were stored in [`self.accessed_element_states`](Self::accessed_element_states),
+    /// such that element data across consecutive frames is retained.
+    pub(crate) fn take_accessed_element_states(&mut self, prev_frame: &mut Self) {
         for element_state_key in &self.accessed_element_states {
             if let Some((element_state_key, element_state)) =
                 prev_frame.element_states.remove_entry(element_state_key)
@@ -1285,8 +1288,6 @@ impl Frame {
                 self.element_states.insert(element_state_key, element_state);
             }
         }
-
-        self.scene.finish();
     }
 }
 
@@ -3258,7 +3259,10 @@ impl Window {
             }
         }
         if !cx.mode.skip_drawing() {
+            // Draws all elements to `next_frame`, starting with the root node
+            // (calling prepaint and paint lifecycle methods).
             self.draw_roots(cx);
+
             #[cfg(feature = "profiler")]
             {
                 let viewport_size = self.viewport_size;
@@ -3302,15 +3306,21 @@ impl Window {
                 });
         }
 
+        // End of the frame being rendered, finalize prepared data.
         self.layout_engine.as_mut().unwrap().clear();
         self.text_system().finish_frame();
-        self.next_frame.finish(&mut self.rendered_frame);
+        self.next_frame
+            .take_accessed_element_states(&mut self.rendered_frame);
+        self.next_frame.scene.finish();
 
         self.invalidator.set_phase(DrawPhase::Focus);
         let previous_focus_path = self.rendered_frame.focus_path();
         let previous_window_active = self.rendered_frame.window_active;
+
+        // Swap the frame data and prepare next_frame for the next draw.
         mem::swap(&mut self.rendered_frame, &mut self.next_frame);
         self.next_frame.clear();
+
         let current_focus_path = self.rendered_frame.focus_path();
         let current_window_active = self.rendered_frame.window_active;
         let mut focus_before_listeners = self.focus;

@@ -249,6 +249,8 @@ impl Scene {
         }
     }
 
+    /// Marks the scene as having finished rendering elements into primitives.
+    /// Finalizes data like sorting elements and converting render commands to a render plan.
     pub fn finish(&mut self) {
         self.shadows.sort_by_key(|shadow| shadow.order);
         self.quads.sort_by_key(|quad| quad.order);
