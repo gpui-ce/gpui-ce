@@ -1,9 +1,6 @@
 use crate::{
-    DrawOrder, PrimitiveBatch, ScaledPixels,
-    scene::{
-        BackdropFilter, FilterBoundary, MonochromeSprite, PaintSurface, Path, PolychromeSprite,
-        Quad, Shadow, SubpixelSprite, Underline,
-    },
+    BackdropFilter, DrawOrder, FilterBoundary, MonochromeSprite, PaintSurface, Path,
+    PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Shadow, SubpixelSprite, Underline,
 };
 use std::{fmt::Debug, iter::Peekable, slice};
 

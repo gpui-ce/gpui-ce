@@ -1,7 +1,4 @@
-use crate::{
-    PrimitiveCollectionLengths,
-    scene::{FilterBoundary, PrimitiveBatch, Scene},
-};
+use crate::{FilterBoundary, PrimitiveBatch, PrimitiveCollectionLengths, Scene};
 use smallvec::SmallVec;
 
 /// Inline capacity of renderer isolation stacks. Deeper groups allocate additional targets.

@@ -1,16 +1,42 @@
-use crate::scene::{
-    BackdropFilter, FilterBoundary, MonochromeSprite, PaintSurface, Path, PolychromeSprite, Quad,
-    Shadow, SubpixelSprite, Underline,
-};
-use crate::{Bounds, ContentMask, ScaledPixels};
+use crate::{Bounds, ContentMask, ScaledFilter, ScaledPixels};
 
+mod backdrop_filter;
 mod batch;
 mod collection;
+mod filter_boundary;
 mod iterator;
+mod path;
+mod quad;
+mod shadow;
+mod sprite_monochrome;
+mod sprite_polychrome;
+mod sprite_subpixel;
+mod surface;
+mod underline;
 
+pub use backdrop_filter::*;
 pub use batch::*;
 pub use collection::*;
+pub use filter_boundary::*;
 pub use iterator::*;
+pub use path::*;
+pub use quad::*;
+pub use shadow::*;
+pub use sprite_monochrome::*;
+pub use sprite_polychrome::*;
+pub use sprite_subpixel::*;
+pub use surface::*;
+pub use underline::*;
+
+/// Returns the largest blur radius in a scene-space filter chain.
+///
+/// This match is deliberately exhaustive so adding a filter requires one shared scheduling
+/// decision instead of three backend-specific implementations that can drift.
+fn max_blur_radius(filters: &[ScaledFilter]) -> f32 {
+    filters.iter().fold(0.0, |radius, filter| match filter {
+        ScaledFilter::Blur(filter_radius) => radius.max(filter_radius.0),
+    })
+}
 
 /// Enum variant keys of [Primitive].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, enum_map::Enum)]

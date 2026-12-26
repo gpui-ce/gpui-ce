@@ -1,9 +1,7 @@
 use crate::{
-    ScaledPixels,
-    scene::{
-        BackdropFilter, FilterBoundary, MonochromeSprite, PaintSurface, Path, PolychromeSprite,
-        Primitive, PrimitiveIterators, PrimitiveType, Quad, Shadow, SubpixelSprite, Underline,
-    },
+    BackdropFilter, FilterBoundary, MonochromeSprite, PaintSurface, Path, PolychromeSprite,
+    Primitive, PrimitiveIterators, PrimitiveType, Quad, ScaledPixels, Shadow, SubpixelSprite,
+    Underline,
 };
 
 /// Internal bins of [Primitive] enum by struct type.
