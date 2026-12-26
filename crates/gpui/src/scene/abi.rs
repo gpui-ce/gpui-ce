@@ -1,8 +1,10 @@
 //! CPU layout metadata consumed by the shader compiler. Keep this beside the scene types
 //! so private fields are checked too, without exposing them to renderer implementations.
-
-use super::*;
-use crate::{AtlasTextureId, DevicePixels, LinearColorStop, Size};
+use crate::{
+    AtlasTextureId, AtlasTile, Background, BorderStyle, Bounds, ContentMask, Corners, DevicePixels,
+    Edges, LinearColorStop, MonochromeSprite, Point, PolychromeSprite, Quad, ScaledPixels,
+    SceneHsla, ShaderBool, Shadow, Size, SubpixelSprite, TransformationMatrix, Underline,
+};
 
 #[doc(hidden)]
 pub struct SceneBufferLayout {

@@ -185,6 +185,8 @@ fn main() {
 
     #[cfg(not(target_family = "wasm"))]
     {
+        use gpui::PrimitiveType;
+
         #[cfg(target_os = "macos")]
         let mut cx = VisualTestAppContext::new(gpui_ce_platform::current_platform(false));
 
@@ -222,20 +224,25 @@ fn main() {
 
         let (primitive_counts, scale_factor) = cx
             .update_window(window, |_, window, _| {
-                (window.rendered_primitive_counts(), window.scale_factor())
+                (
+                    window.rendered_primitives().lengths(),
+                    window.scale_factor(),
+                )
             })
             .expect("failed to inspect rendered text");
 
-        let (_, monochrome, subpixel, polychrome) = primitive_counts;
         assert!(
-            monochrome + subpixel > 0,
+            primitive_counts[PrimitiveType::MonochromeSprite]
+                + primitive_counts[PrimitiveType::SubpixelSprite]
+                > 0,
             "Parley scene contained no text glyph sprites"
         );
-        let minimum_color_glyphs = 13;
 
+        let minimum_color_glyphs = 13;
         assert!(
-            polychrome >= minimum_color_glyphs,
-            "Parley scene contained {polychrome} color emoji sprites, expected at least {minimum_color_glyphs}"
+            primitive_counts[PrimitiveType::PolychromeSprite] >= minimum_color_glyphs,
+            "Parley scene contained {} color emoji sprites, expected at least {minimum_color_glyphs}",
+            primitive_counts[PrimitiveType::PolychromeSprite]
         );
 
         let image = cx

@@ -1,3 +1,5 @@
+#[cfg(any(test, feature = "test-support"))]
+use crate::PrimitiveCollections;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, Arena, Asset,
     AsyncWindowContext, AtlasTile, AvailableSpace, BackdropFilter, Background, BorderStyle, Bounds,
@@ -2795,25 +2797,10 @@ impl Window {
             .render_to_image(&self.rendered_frame.scene)
     }
 
-    /// Returns the current frame's quad and glyph sprite counts.
+    /// Returns the current frame's primitive collections.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn rendered_primitive_counts(&self) -> (usize, usize, usize, usize) {
-        let scene = &self.rendered_frame.scene;
-        (
-            scene.quads.len(),
-            scene.monochrome_sprites.len(),
-            scene.subpixel_sprites.len(),
-            scene.polychrome_sprites.len(),
-        )
-    }
-
-    /// Returns the quads in the most recently rendered frame's scene, so tests can assert on
-    /// painted output without rasterizing the frame. Quad bounds are in scaled pixels and are
-    /// not clipped; each quad carries the content mask it will be clipped to when drawn. Quads
-    /// whose bounds don't intersect their content mask are culled at paint time and won't appear.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn painted_quads(&self) -> Vec<Quad> {
-        self.rendered_frame.scene.quads.clone()
+    pub fn rendered_primitives(&self) -> &PrimitiveCollections {
+        &self.rendered_frame.scene.primitives()
     }
 
     /// Set the content size of the window.
@@ -8125,7 +8112,7 @@ mod tests {
         FocusHandle, Font, FontMetrics, ImageSource, InlineLayout, InlineLayoutRequest, InputEvent,
         InteractiveElement, IntoElement, LineLayout, LongPressEvent, MouseButton, MouseDownEvent,
         MouseMoveEvent, ParentElement, Pixels, PlatformTextSystem, Point, PreparedRasterStyle,
-        RasterColorEffect, RasterStyleRequest, RasterizedGlyph, Render, RenderImage,
+        PrimitiveType, RasterColorEffect, RasterStyleRequest, RasterizedGlyph, Render, RenderImage,
         RequestFrameOptions, ShaderBool, StatefulInteractiveElement, Styled, TestApp,
         TestAppContext, TestTextSystem, TextLayoutRequest, TouchDragEvent, TouchEvent, TouchId,
         TouchPhase, Window, WindowAppearance, WindowOptions, canvas, div, hsla, img,
@@ -8391,38 +8378,43 @@ mod tests {
         test_window.draw();
 
         test_window.update(|_, window, _| {
-            assert_eq!(window.rendered_primitive_counts(), (0, 2, 0, 4));
             let scene = &window.rendered_frame.scene;
-            let expected_color = hsla(0.6, 0.7, 0.4, 0.8).into();
+            let primitives = scene.primitives();
 
-            assert_eq!(scene.monochrome_sprites[0].color, expected_color);
-            assert_eq!(scene.monochrome_sprites[1].color, expected_color);
+            assert_eq!(primitives.lengths()[PrimitiveType::Quad], 0);
+            assert_eq!(primitives.lengths()[PrimitiveType::MonochromeSprite], 2);
+            assert_eq!(primitives.lengths()[PrimitiveType::SubpixelSprite], 0);
+            assert_eq!(primitives.lengths()[PrimitiveType::PolychromeSprite], 4);
+
+            let expected_color = hsla(0.6, 0.7, 0.4, 0.8).into();
+            assert_eq!(primitives.monochrome_sprites()[0].color, expected_color);
+            assert_eq!(primitives.monochrome_sprites()[1].color, expected_color);
             assert!(
-                scene
-                    .polychrome_sprites
+                primitives
+                    .polychrome_sprites()
                     .iter()
                     .all(|sprite| sprite.opacity == 1.0)
             );
             assert_eq!(
-                scene.monochrome_sprites[0].bounds.origin,
+                primitives.monochrome_sprites()[0].bounds.origin,
                 point(ScaledPixels(9.0), ScaledPixels(18.0))
             );
             assert_eq!(
-                scene.monochrome_sprites[0].tile.texture_id.kind,
+                primitives.monochrome_sprites()[0].tile.texture_id.kind,
                 crate::AtlasTextureKind::Monochrome
             );
             assert_eq!(
-                scene.monochrome_sprites[1].tile.texture_id.kind,
+                primitives.monochrome_sprites()[1].tile.texture_id.kind,
                 crate::AtlasTextureKind::Subpixel
             );
             assert_eq!(
-                scene.polychrome_sprites[0].tile.texture_id.kind,
+                primitives.polychrome_sprites()[0].tile.texture_id.kind,
                 crate::AtlasTextureKind::Polychrome
             );
-            let first_tile = scene.polychrome_sprites[0].tile;
-            let second_tile = scene.polychrome_sprites[1].tile;
-            let third_tile = scene.polychrome_sprites[2].tile;
-            let fourth_tile = scene.polychrome_sprites[3].tile;
+            let first_tile = primitives.polychrome_sprites()[0].tile;
+            let second_tile = primitives.polychrome_sprites()[1].tile;
+            let third_tile = primitives.polychrome_sprites()[2].tile;
+            let fourth_tile = primitives.polychrome_sprites()[3].tile;
             assert_eq!(first_tile, second_tile);
             assert_ne!(third_tile, fourth_tile);
         });
@@ -8462,7 +8454,7 @@ mod tests {
         test_window.draw();
 
         test_window.update(|_, window, _| {
-            assert!(!window.rendered_frame.scene.subpixel_sprites.is_empty());
+            assert!(!window.rendered_primitives().subpixel_sprites().is_empty());
         });
 
         let glyph_ids = text_system
@@ -8568,7 +8560,7 @@ mod tests {
         let window = cx.add_window(|_, _| ShadowBackgroundView);
         let shadows = window
             .update(cx, |_, window, _| {
-                window.rendered_frame.scene.shadows.clone()
+                window.rendered_primitives().shadows().to_vec()
             })
             .unwrap();
 
@@ -8608,30 +8600,33 @@ mod tests {
 
         window
             .update(cx, |_, window, _| {
-                let scene = &window.rendered_frame.scene;
+                let primitives = window.rendered_primitives();
                 assert_smoothing(
                     "quads",
                     2,
-                    scene.quads.iter().map(|quad| quad.corner_smoothing),
+                    primitives.quads().iter().map(|quad| quad.corner_smoothing),
                 );
                 assert_smoothing(
                     "shadows",
                     2,
-                    scene.shadows.iter().map(|shadow| shadow.corner_smoothing),
+                    primitives
+                        .shadows()
+                        .iter()
+                        .map(|shadow| shadow.corner_smoothing),
                 );
                 assert_smoothing(
                     "backdrop filters",
                     1,
-                    scene
-                        .backdrop_filters
+                    primitives
+                        .backdrop_filters()
                         .iter()
                         .map(|filter| filter.corner_smoothing),
                 );
                 assert_smoothing(
                     "filter boundaries",
                     2,
-                    scene
-                        .filter_boundaries
+                    primitives
+                        .filter_boundaries()
                         .iter()
                         .filter(|boundary| !boundary.filters.is_empty())
                         .map(|boundary| boundary.corner_smoothing),
@@ -8639,17 +8634,22 @@ mod tests {
                 assert_smoothing(
                     "images",
                     1,
-                    scene
-                        .polychrome_sprites
+                    primitives
+                        .polychrome_sprites()
                         .iter()
                         .map(|image| image.corner_smoothing),
                 );
                 for inset in [ShaderBool::Disabled, ShaderBool::Enabled] {
-                    assert!(scene.shadows.iter().any(|shadow| shadow.inset == inset));
+                    assert!(
+                        primitives
+                            .shadows()
+                            .iter()
+                            .any(|shadow| shadow.inset == inset)
+                    );
                 }
 
-                let border = scene
-                    .quads
+                let border = primitives
+                    .quads()
                     .iter()
                     .find(|quad| quad.border_widths.top.0 > 0.0)
                     .expect("border quad");
@@ -9673,26 +9673,25 @@ mod tests {
         assert!(initial_paints > 0);
 
         let scene_snapshot = |scene: &Scene| {
-            (
-                scene.render_commands().to_vec(),
-                scene
-                    .quads
-                    .iter()
-                    .map(|quad| (quad.order, quad.bounds, quad.content_mask, quad.background))
-                    .collect::<Vec<_>>(),
-                scene
-                    .filter_boundaries
-                    .iter()
-                    .map(|boundary| {
-                        (
-                            boundary.bounds,
-                            boundary.content_mask,
-                            boundary.opacity,
-                            boundary.is_start,
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            let primitives = scene.primitives();
+            let quads = {
+                let iter = primitives.quads().iter();
+                iter.map(|quad| (quad.order, quad.bounds, quad.content_mask, quad.background))
+                    .collect::<Vec<_>>()
+            };
+            let boundaries = {
+                let iter = primitives.filter_boundaries().iter();
+                iter.map(|boundary| {
+                    (
+                        boundary.bounds,
+                        boundary.content_mask,
+                        boundary.opacity,
+                        boundary.is_start,
+                    )
+                })
+                .collect::<Vec<_>>()
+            };
+            (scene.render_commands().to_vec(), quads, boundaries)
         };
 
         for opacity in [Some(0.5), Some(0.25), Some(1.0), Some(0.0), None] {

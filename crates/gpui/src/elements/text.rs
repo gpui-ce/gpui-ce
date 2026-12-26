@@ -2296,11 +2296,9 @@ mod tests {
 
     fn only_quad(window: &Window, color: Hsla) -> Bounds<ScaledPixels> {
         let color = color.into();
-        let mut bounds = window
-            .rendered_frame
-            .scene
-            .quads
-            .iter()
+        let primitives = window.rendered_frame.scene.primitives();
+        let iter = primitives.quads().iter();
+        let mut bounds = iter
             .filter(|quad| quad.background.solid == color)
             .map(|quad| quad.bounds);
         let result = bounds.next().expect("expected a rendered quad");

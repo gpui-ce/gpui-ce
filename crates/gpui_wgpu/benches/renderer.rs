@@ -18,7 +18,7 @@ fn quad_scene(count: usize) -> Scene {
 
 fn smoothed_quad_scene(count: usize, corner_radii: Corners<ScaledPixels>) -> Scene {
     let mut scene = unplanned_quad_scene(count);
-    for quad in &mut scene.quads {
+    for quad in scene.primitives_mut().quads_mut() {
         quad.corner_radii = corner_radii;
         quad.corner_smoothing = 1.0;
     }
@@ -28,7 +28,7 @@ fn smoothed_quad_scene(count: usize, corner_radii: Corners<ScaledPixels>) -> Sce
 
 fn alternating_corner_modes_scene(count: usize) -> Scene {
     let mut scene = unplanned_quad_scene(count);
-    for (index, quad) in scene.quads.iter_mut().enumerate() {
+    for (index, quad) in scene.primitives_mut().quads_mut().iter_mut().enumerate() {
         quad.corner_radii = Corners::all(ScaledPixels(8.0));
         quad.corner_smoothing = if index % 2 == 0 { 0.0 } else { 1.0 };
     }

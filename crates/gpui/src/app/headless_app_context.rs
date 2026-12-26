@@ -224,12 +224,9 @@ impl HeadlessAppContext {
     ) -> Result<Vec<Bounds<ScaledPixels>>> {
         let color = color.into();
         self.update_window(window, |_, window, _| {
-            window
-                .rendered_frame
-                .scene
-                .quads
-                .iter()
-                .filter(|quad| quad.background.solid == color)
+            let primitives = window.rendered_frame.scene.primitives();
+            let iter = primitives.quads().iter();
+            iter.filter(|quad| quad.background.solid == color)
                 .map(|quad| quad.bounds)
                 .collect()
         })
@@ -249,12 +246,9 @@ impl HeadlessAppContext {
     ) -> Result<Vec<Bounds<ScaledPixels>>> {
         let color = color.into();
         self.update_window(window, |_, window, _| {
-            window
-                .rendered_frame
-                .scene
-                .monochrome_sprites
-                .iter()
-                .filter(|sprite| sprite.color == color)
+            let primitives = window.rendered_frame.scene.primitives();
+            let iter = primitives.monochrome_sprites().iter();
+            iter.filter(|sprite| sprite.color == color)
                 .map(|sprite| sprite.bounds)
                 .collect()
         })
@@ -274,12 +268,9 @@ impl HeadlessAppContext {
     ) -> Result<Vec<Bounds<ScaledPixels>>> {
         let color = color.into();
         self.update_window(window, |_, window, _| {
-            window
-                .rendered_frame
-                .scene
-                .underlines
-                .iter()
-                .filter(|underline| underline.color == color)
+            let primitives = window.rendered_frame.scene.primitives();
+            let iter = primitives.underlines().iter();
+            iter.filter(|underline| underline.color == color)
                 .map(|underline| underline.bounds)
                 .collect()
         })

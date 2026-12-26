@@ -5611,12 +5611,10 @@ mod tests {
         assert!(middle_box.bottom() > baseline_box.bottom());
         assert!(
             window.update(|window, _| {
-                window
-                    .rendered_frame
-                    .scene
-                    .quads
-                    .iter()
-                    .any(|quad| quad.background.solid == highlight_color.into())
+                let color = highlight_color.into();
+                let primitives = window.rendered_frame.scene.primitives();
+                let mut iter = primitives.quads().iter();
+                iter.any(|quad| quad.background.solid == color)
             }),
             "the highlighted inline text did not paint its background"
         );

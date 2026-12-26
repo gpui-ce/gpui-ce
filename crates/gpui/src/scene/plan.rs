@@ -1,6 +1,5 @@
-use super::{AtlasTextureId, BatchIterator, FilterBoundary, Scene};
+use crate::{FilterBoundary, PrimitiveBatch, PrimitiveCollectionLengths, Scene};
 use smallvec::SmallVec;
-use std::ops::Range;
 
 /// Inline capacity of renderer isolation stacks. Deeper groups allocate additional targets.
 pub const MAX_FILTER_GROUP_DEPTH: usize = 2;
@@ -54,23 +53,23 @@ pub struct ScenePlan {
     // Retain this allocation across `Scene::clear`/`Scene::finish`; scenes are rebuilt every frame.
     pub(super) commands: Vec<RenderCommand>,
     requirements: ScenePlanRequirements,
-    scene_lengths: SceneLengths,
+    primitive_counts: PrimitiveCollectionLengths,
 }
 
 impl ScenePlan {
     pub(super) fn clear(&mut self) {
         self.commands.clear();
         self.requirements = ScenePlanRequirements::default();
-        self.scene_lengths = SceneLengths::default();
+        self.primitive_counts = PrimitiveCollectionLengths::default();
     }
 
     pub(super) fn build(scene: &Scene, mut commands: Vec<RenderCommand>) -> Self {
         commands.clear();
         commands.reserve(scene.len());
-        let mut matched_starts =
-            SmallVec::<[bool; 8]>::from_elem(false, scene.filter_boundaries.len());
+        let boundaries = scene.primitives().filter_boundaries();
+        let mut matched_starts = SmallVec::<[bool; 8]>::from_elem(false, boundaries.len());
         let mut pending_starts = SmallVec::<[usize; 4]>::new();
-        for (index, boundary) in scene.filter_boundaries.iter().enumerate() {
+        for (index, boundary) in boundaries.iter().enumerate() {
             if boundary.is_start {
                 pending_starts.push(index);
             } else if let Some(start_index) = pending_starts.pop() {
@@ -82,10 +81,10 @@ impl ScenePlan {
         let mut isolated_depth = 0;
         let mut requirements = ScenePlanRequirements::default();
 
-        for batch in BatchIterator::new(scene) {
+        for batch in scene.primitives().iter() {
             match batch {
                 PrimitiveBatch::FilterBoundary(boundary_index) => {
-                    let boundary = &scene.filter_boundaries[boundary_index];
+                    let boundary = &boundaries[boundary_index];
                     if boundary.is_start {
                         let target = if matched_starts[boundary_index] {
                             FilterRenderTarget::Isolated(FilterTargetIndex(isolated_depth))
@@ -125,9 +124,10 @@ impl ScenePlan {
                 }
                 batch => {
                     if let PrimitiveBatch::BackdropFilters(range) = &batch {
-                        requirements.uses_blur_target |= scene.backdrop_filters[range.clone()]
-                            .iter()
-                            .any(|filter| filter.max_blur_radius() > 0.0);
+                        requirements.uses_blur_target |= scene.primitives().backdrop_filters()
+                            [range.clone()]
+                        .iter()
+                        .any(|filter| filter.max_blur_radius() > 0.0);
                     }
 
                     requirements.include_batch(&batch);
@@ -140,7 +140,7 @@ impl ScenePlan {
         Self {
             commands,
             requirements,
-            scene_lengths: SceneLengths::for_scene(scene),
+            primitive_counts: scene.primitives().lengths(),
         }
     }
 
@@ -156,8 +156,8 @@ impl ScenePlan {
 
     pub(super) fn assert_matches(&self, scene: &Scene) {
         debug_assert_eq!(
-            self.scene_lengths,
-            SceneLengths::for_scene(scene),
+            self.primitive_counts,
+            scene.primitives().lengths(),
             "scene primitive storage changed after Scene::finish"
         );
     }
@@ -200,73 +200,6 @@ impl ScenePlanRequirements {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct SceneLengths {
-    shadows: usize,
-    quads: usize,
-    paths: usize,
-    underlines: usize,
-    monochrome_sprites: usize,
-    subpixel_sprites: usize,
-    polychrome_sprites: usize,
-    surfaces: usize,
-    backdrop_filters: usize,
-    filter_boundaries: usize,
-}
-
-impl SceneLengths {
-    fn for_scene(scene: &Scene) -> Self {
-        Self {
-            shadows: scene.shadows.len(),
-            quads: scene.quads.len(),
-            paths: scene.paths.len(),
-            underlines: scene.underlines.len(),
-            monochrome_sprites: scene.monochrome_sprites.len(),
-            subpixel_sprites: scene.subpixel_sprites.len(),
-            polychrome_sprites: scene.polychrome_sprites.len(),
-            surfaces: scene.surfaces.len(),
-            backdrop_filters: scene.backdrop_filters.len(),
-            filter_boundaries: scene.filter_boundaries.len(),
-        }
-    }
-}
-
-/// A contiguous range of one primitive type drawn by a single pipeline invocation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[allow(missing_docs)]
-pub enum PrimitiveBatch {
-    Shadows {
-        range: Range<usize>,
-        smoothed: bool,
-    },
-    Quads {
-        range: Range<usize>,
-        smoothed: bool,
-    },
-    Paths {
-        range: Range<usize>,
-        rasterization_vertex_count: usize,
-        sprite_count: usize,
-    },
-    Underlines(Range<usize>),
-    MonochromeSprites {
-        texture_id: AtlasTextureId,
-        range: Range<usize>,
-    },
-    SubpixelSprites {
-        texture_id: AtlasTextureId,
-        range: Range<usize>,
-    },
-    PolychromeSprites {
-        texture_id: AtlasTextureId,
-        range: Range<usize>,
-        smoothed: bool,
-    },
-    Surfaces(Range<usize>),
-    BackdropFilters(Range<usize>),
-    FilterBoundary(usize),
-}
-
 /// Backend-neutral rendering work derived from a [`Scene`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RenderCommand {
@@ -295,7 +228,7 @@ impl RenderCommand {
     pub fn boundary<'a>(&self, scene: &'a Scene) -> Option<&'a FilterBoundary> {
         match self {
             Self::BeginFilter { boundary_index, .. } | Self::EndFilter { boundary_index, .. } => {
-                Some(&scene.filter_boundaries[*boundary_index])
+                Some(&scene.primitives().filter_boundaries()[*boundary_index])
             }
             Self::Batch(_) => None,
         }
