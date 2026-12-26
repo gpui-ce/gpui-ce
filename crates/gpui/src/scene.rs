@@ -180,47 +180,38 @@ impl Scene {
                 .flatten()
                 .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds))
         };
+        primitive.set_order(order);
         match &mut primitive {
             Primitive::Shadow(shadow) => {
-                shadow.order = order;
                 self.shadows.push(*shadow);
             }
             Primitive::Quad(quad) => {
-                quad.order = order;
                 self.quads.push(*quad);
             }
             Primitive::Path(path) => {
-                path.order = order;
                 path.id = PathId(self.paths.len());
                 self.paths.push(path.clone());
             }
             Primitive::Underline(underline) => {
-                underline.order = order;
                 self.underlines.push(*underline);
             }
             Primitive::MonochromeSprite(sprite) => {
-                sprite.order = order;
                 self.monochrome_sprites.push(*sprite);
             }
             Primitive::SubpixelSprite(sprite) => {
-                sprite.order = order;
                 self.subpixel_sprites.push(*sprite);
             }
             Primitive::PolychromeSprite(sprite) => {
-                sprite.order = order;
                 self.polychrome_sprites.push(*sprite);
             }
             Primitive::Surface(surface) => {
-                surface.order = order;
                 self.surfaces.push(surface.clone());
                 self.surface_opacities.push(1.0);
             }
             Primitive::BackdropFilter(filter) => {
-                filter.order = order;
                 self.backdrop_filters.push(filter.clone());
             }
             Primitive::FilterBoundary(boundary) => {
-                boundary.order = order;
                 // Every boundary breaks active layer batching and starts a new order segment.
                 self.layer_stack.fill(None);
                 self.primitive_bounds.set_order_floor(order + 1);
@@ -434,6 +425,25 @@ impl Primitive {
             Primitive::BackdropFilter(filter) => &filter.content_mask,
             Primitive::FilterBoundary(boundary) => &boundary.content_mask,
         }
+    }
+
+    fn order_mut(&mut self) -> &mut u32 {
+        match self {
+            Primitive::Shadow(primitive) => &mut primitive.order,
+            Primitive::Quad(primitive) => &mut primitive.order,
+            Primitive::Path(primitive) => &mut primitive.order,
+            Primitive::Underline(primitive) => &mut primitive.order,
+            Primitive::MonochromeSprite(primitive) => &mut primitive.order,
+            Primitive::SubpixelSprite(primitive) => &mut primitive.order,
+            Primitive::PolychromeSprite(primitive) => &mut primitive.order,
+            Primitive::Surface(primitive) => &mut primitive.order,
+            Primitive::BackdropFilter(primitive) => &mut primitive.order,
+            Primitive::FilterBoundary(primitive) => &mut primitive.order,
+        }
+    }
+
+    pub(crate) fn set_order(&mut self, order: u32) {
+        *self.order_mut() = order;
     }
 }
 
