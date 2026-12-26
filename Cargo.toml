@@ -51,6 +51,7 @@ bitflags = "2.6.0"
 collections = { path = "crates/gpui_collections", version = "0.4.0", package = "gpui_ce_collections" }
 dunce = "1.0"
 etagere = "0.2"
+enum-map = "3.1"
 fontique = { version = "0.12.0", default-features = false }
 parley = { version = "0.12.0", default-features = false, features = ["std"] }
 linebender_resource_handle = "0.1.1"

@@ -64,39 +64,20 @@ pub struct Scene {
     primitive_bounds: BoundsTree<ScaledPixels>,
     layer_stack: Vec<Option<DrawOrder>>,
     filter_depth: usize,
-    pub shadows: Vec<Shadow>,
-    pub quads: Vec<Quad>,
-    pub paths: Vec<Path<ScaledPixels>>,
-    pub underlines: Vec<Underline>,
-    pub monochrome_sprites: Vec<MonochromeSprite>,
-    pub subpixel_sprites: Vec<SubpixelSprite>,
-    pub polychrome_sprites: Vec<PolychromeSprite>,
-    pub surfaces: Vec<PaintSurface>,
-    surface_opacities: Vec<f32>,
-    pub backdrop_filters: Vec<BackdropFilter>,
-    pub filter_boundaries: Vec<FilterBoundary>,
+    primitives: PrimitiveCollections,
     render_plan: ScenePlan,
     is_finished: bool,
 }
 
 #[expect(missing_docs)]
 impl Scene {
+    /// Empties the contents without changing allocated sizes.
     pub fn clear(&mut self) {
         self.paint_operations.clear();
         self.primitive_bounds.clear();
         self.layer_stack.clear();
         self.filter_depth = 0;
-        self.paths.clear();
-        self.shadows.clear();
-        self.quads.clear();
-        self.underlines.clear();
-        self.monochrome_sprites.clear();
-        self.subpixel_sprites.clear();
-        self.polychrome_sprites.clear();
-        self.surfaces.clear();
-        self.surface_opacities.clear();
-        self.backdrop_filters.clear();
-        self.filter_boundaries.clear();
+        self.primitives.clear();
         self.render_plan.clear();
         self.is_finished = false;
     }
@@ -182,34 +163,8 @@ impl Scene {
         };
         primitive.set_order(order);
         match &mut primitive {
-            Primitive::Shadow(shadow) => {
-                self.shadows.push(*shadow);
-            }
-            Primitive::Quad(quad) => {
-                self.quads.push(*quad);
-            }
             Primitive::Path(path) => {
-                path.id = PathId(self.paths.len());
-                self.paths.push(path.clone());
-            }
-            Primitive::Underline(underline) => {
-                self.underlines.push(*underline);
-            }
-            Primitive::MonochromeSprite(sprite) => {
-                self.monochrome_sprites.push(*sprite);
-            }
-            Primitive::SubpixelSprite(sprite) => {
-                self.subpixel_sprites.push(*sprite);
-            }
-            Primitive::PolychromeSprite(sprite) => {
-                self.polychrome_sprites.push(*sprite);
-            }
-            Primitive::Surface(surface) => {
-                self.surfaces.push(surface.clone());
-                self.surface_opacities.push(1.0);
-            }
-            Primitive::BackdropFilter(filter) => {
-                self.backdrop_filters.push(filter.clone());
+                path.id = PathId(self.primitives.paths.len());
             }
             Primitive::FilterBoundary(boundary) => {
                 // Every boundary breaks active layer batching and starts a new order segment.
@@ -221,11 +176,10 @@ impl Scene {
                 } else {
                     self.filter_depth = self.filter_depth.saturating_sub(1);
                 }
-
-                self.filter_boundaries.push(boundary.clone());
             }
+            _ => {}
         }
-
+        self.primitives.push(primitive.clone());
         self.paint_operations
             .push(PaintOperation::Primitive(primitive));
     }
@@ -243,25 +197,7 @@ impl Scene {
     /// Marks the scene as having finished rendering elements into primitives.
     /// Finalizes data like sorting elements and converting render commands to a render plan.
     pub fn finish(&mut self) {
-        self.shadows.sort_by_key(|shadow| shadow.order);
-        self.quads.sort_by_key(|quad| quad.order);
-        self.paths.sort_by_key(|path| path.order);
-        self.underlines.sort_by_key(|underline| underline.order);
-        self.monochrome_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
-        self.subpixel_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
-        self.polychrome_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
-        self.surfaces.sort_by_key(|surface| surface.order);
-        self.surface_opacities.resize(self.surfaces.len(), 1.0);
-        self.backdrop_filters.sort_by_key(|filter| filter.order);
-        // Markers normally get distinct, monotonically-increasing orders (children overlap
-        // their group bounds and so sort strictly between the start and end). The `!is_start`
-        // tiebreak only matters for a degenerate empty group whose start and end tie: it keeps
-        // the start (false = 0) ahead of the end (true = 1) so the pair stays well-formed.
-        self.filter_boundaries
-            .sort_by_key(|boundary| (boundary.order, !boundary.is_start));
+        self.primitives.sort();
         let commands = std::mem::take(&mut self.render_plan.commands);
         self.render_plan = ScenePlan::build(self, commands);
         self.is_finished = true;
@@ -306,10 +242,15 @@ impl Scene {
         &self.render_plan
     }
 
-    /// Returns the intrinsic opacity of each surface in [`Self::surfaces`].
-    /// Surfaces are fully opaque here; group opacity is applied when compositing.
-    pub fn surface_opacities(&self) -> &[f32] {
-        &self.surface_opacities
+    /// Returns the collection of primitives that have been added to the scene.
+    pub fn primitives(&self) -> &PrimitiveCollections {
+        &self.primitives
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn primitives_mut(&mut self) -> &mut PrimitiveCollections {
+        &mut self.primitives
     }
 
     /// Whether rendering needs an offscreen scene target for filters or grouped opacity.
@@ -355,7 +296,7 @@ impl From<palette::Hsla> for SceneHsla {
     ),
     allow(dead_code)
 )]
-pub(crate) enum PrimitiveKind {
+pub(crate) enum PrimitiveSortKey {
     // Lowest discriminant: at an equal order, a content-filter group-start is emitted before
     // the group's own content so the renderer redirects rendering before any child draws.
     FilterBoundaryStart,
@@ -380,6 +321,23 @@ pub(crate) enum PaintOperation {
     EndLayer,
 }
 
+/// Enum variant keys of [Primitive].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, enum_map::Enum)]
+#[expect(missing_docs)]
+pub enum PrimitiveType {
+    Shadow,
+    Quad,
+    Path,
+    Underline,
+    MonochromeSprite,
+    SubpixelSprite,
+    PolychromeSprite,
+    Surface,
+    BackdropFilter,
+    FilterBoundary,
+}
+
+/// The most fundamental rendered elements of [Scene].
 #[derive(Clone)]
 #[expect(missing_docs)]
 pub enum Primitive {
@@ -397,48 +355,63 @@ pub enum Primitive {
 
 #[expect(missing_docs)]
 impl Primitive {
+    pub fn kind(&self) -> PrimitiveType {
+        match self {
+            Self::Shadow(_) => PrimitiveType::Shadow,
+            Self::Quad(_) => PrimitiveType::Quad,
+            Self::Path(_) => PrimitiveType::Path,
+            Self::Underline(_) => PrimitiveType::Underline,
+            Self::MonochromeSprite(_) => PrimitiveType::MonochromeSprite,
+            Self::SubpixelSprite(_) => PrimitiveType::SubpixelSprite,
+            Self::PolychromeSprite(_) => PrimitiveType::PolychromeSprite,
+            Self::Surface(_) => PrimitiveType::Surface,
+            Self::BackdropFilter(_) => PrimitiveType::BackdropFilter,
+            Self::FilterBoundary(_) => PrimitiveType::FilterBoundary,
+        }
+    }
+
     pub fn bounds(&self) -> &Bounds<ScaledPixels> {
         match self {
-            Primitive::Shadow(shadow) => &shadow.bounds,
-            Primitive::Quad(quad) => &quad.bounds,
-            Primitive::Path(path) => &path.bounds,
-            Primitive::Underline(underline) => &underline.bounds,
-            Primitive::MonochromeSprite(sprite) => &sprite.bounds,
-            Primitive::SubpixelSprite(sprite) => &sprite.bounds,
-            Primitive::PolychromeSprite(sprite) => &sprite.bounds,
-            Primitive::Surface(surface) => &surface.bounds,
-            Primitive::BackdropFilter(filter) => &filter.bounds,
-            Primitive::FilterBoundary(boundary) => &boundary.bounds,
+            Self::Shadow(shadow) => &shadow.bounds,
+            Self::Quad(quad) => &quad.bounds,
+            Self::Path(path) => &path.bounds,
+            Self::Underline(underline) => &underline.bounds,
+            Self::MonochromeSprite(sprite) => &sprite.bounds,
+            Self::SubpixelSprite(sprite) => &sprite.bounds,
+            Self::PolychromeSprite(sprite) => &sprite.bounds,
+            Self::Surface(surface) => &surface.bounds,
+            Self::BackdropFilter(filter) => &filter.bounds,
+            Self::FilterBoundary(boundary) => &boundary.bounds,
         }
     }
 
     pub fn content_mask(&self) -> &ContentMask<ScaledPixels> {
         match self {
-            Primitive::Shadow(shadow) => &shadow.content_mask,
-            Primitive::Quad(quad) => &quad.content_mask,
-            Primitive::Path(path) => &path.content_mask,
-            Primitive::Underline(underline) => &underline.content_mask,
-            Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
-            Primitive::SubpixelSprite(sprite) => &sprite.content_mask,
-            Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
-            Primitive::Surface(surface) => &surface.content_mask,
-            Primitive::BackdropFilter(filter) => &filter.content_mask,
-            Primitive::FilterBoundary(boundary) => &boundary.content_mask,
+            Self::Shadow(shadow) => &shadow.content_mask,
+            Self::Quad(quad) => &quad.content_mask,
+            Self::Path(path) => &path.content_mask,
+            Self::Underline(underline) => &underline.content_mask,
+            Self::MonochromeSprite(sprite) => &sprite.content_mask,
+            Self::SubpixelSprite(sprite) => &sprite.content_mask,
+            Self::PolychromeSprite(sprite) => &sprite.content_mask,
+            Self::Surface(surface) => &surface.content_mask,
+            Self::BackdropFilter(filter) => &filter.content_mask,
+            Self::FilterBoundary(boundary) => &boundary.content_mask,
         }
     }
 
     fn order_mut(&mut self) -> &mut u32 {
         match self {
-            Primitive::Shadow(primitive) => &mut primitive.order,
-            Primitive::Quad(primitive) => &mut primitive.order,
-            Primitive::Path(primitive) => &mut primitive.order,
-            Primitive::Underline(primitive) => &mut primitive.order,
-            Primitive::MonochromeSprite(primitive) => &mut primitive.order,
-            Primitive::SubpixelSprite(primitive) => &mut primitive.order,
-            Primitive::PolychromeSprite(primitive) => &mut primitive.order,
-            Primitive::Surface(primitive) => &mut primitive.order,
-            Primitive::BackdropFilter(primitive) => &mut primitive.order,
-            Primitive::FilterBoundary(primitive) => &mut primitive.order,
+            Self::Shadow(primitive) => &mut primitive.order,
+            Self::Quad(primitive) => &mut primitive.order,
+            Self::Path(primitive) => &mut primitive.order,
+            Self::Underline(primitive) => &mut primitive.order,
+            Self::MonochromeSprite(primitive) => &mut primitive.order,
+            Self::SubpixelSprite(primitive) => &mut primitive.order,
+            Self::PolychromeSprite(primitive) => &mut primitive.order,
+            Self::Surface(primitive) => &mut primitive.order,
+            Self::BackdropFilter(primitive) => &mut primitive.order,
+            Self::FilterBoundary(primitive) => &mut primitive.order,
         }
     }
 
@@ -447,6 +420,252 @@ impl Primitive {
     }
 }
 
+/// Internal bins of [Primitive] enum by struct type.
+#[derive(Default)]
+pub struct PrimitiveCollections {
+    shadows: Vec<Shadow>,
+    quads: Vec<Quad>,
+    paths: Vec<Path<ScaledPixels>>,
+    underlines: Vec<Underline>,
+    monochrome_sprites: Vec<MonochromeSprite>,
+    subpixel_sprites: Vec<SubpixelSprite>,
+    polychrome_sprites: Vec<PolychromeSprite>,
+    surfaces: Vec<PaintSurface>,
+    surface_opacities: Vec<f32>,
+    backdrop_filters: Vec<BackdropFilter>,
+    filter_boundaries: Vec<FilterBoundary>,
+}
+impl PrimitiveCollections {
+    /// Empties the contents without changing allocated sizes.
+    pub fn clear(&mut self) {
+        self.paths.clear();
+        self.shadows.clear();
+        self.quads.clear();
+        self.underlines.clear();
+        self.monochrome_sprites.clear();
+        self.subpixel_sprites.clear();
+        self.polychrome_sprites.clear();
+        self.surfaces.clear();
+        self.surface_opacities.clear();
+        self.backdrop_filters.clear();
+        self.filter_boundaries.clear();
+    }
+
+    /// Adds a primitive to its corresponding collection.
+    pub fn push(&mut self, primitive: Primitive) {
+        match primitive {
+            Primitive::Shadow(shadow) => {
+                self.shadows.push(shadow);
+            }
+            Primitive::Quad(quad) => {
+                self.quads.push(quad);
+            }
+            Primitive::Path(path) => {
+                self.paths.push(path);
+            }
+            Primitive::Underline(underline) => {
+                self.underlines.push(underline);
+            }
+            Primitive::MonochromeSprite(sprite) => {
+                self.monochrome_sprites.push(sprite);
+            }
+            Primitive::SubpixelSprite(sprite) => {
+                self.subpixel_sprites.push(sprite);
+            }
+            Primitive::PolychromeSprite(sprite) => {
+                self.polychrome_sprites.push(sprite);
+            }
+            Primitive::Surface(surface) => {
+                self.surfaces.push(surface);
+                self.surface_opacities.push(1.0);
+            }
+            Primitive::BackdropFilter(filter) => {
+                self.backdrop_filters.push(filter);
+            }
+            Primitive::FilterBoundary(boundary) => {
+                self.filter_boundaries.push(boundary);
+            }
+        }
+    }
+
+    /// Returns the length of the corresponding collection.
+    pub fn len(&self, kind: PrimitiveType) -> usize {
+        match kind {
+            PrimitiveType::Shadow => self.paths.len(),
+            PrimitiveType::Quad => self.shadows.len(),
+            PrimitiveType::Path => self.quads.len(),
+            PrimitiveType::Underline => self.underlines.len(),
+            PrimitiveType::MonochromeSprite => self.monochrome_sprites.len(),
+            PrimitiveType::SubpixelSprite => self.subpixel_sprites.len(),
+            PrimitiveType::PolychromeSprite => self.polychrome_sprites.len(),
+            PrimitiveType::Surface => self.surfaces.len(),
+            PrimitiveType::BackdropFilter => self.backdrop_filters.len(),
+            PrimitiveType::FilterBoundary => self.filter_boundaries.len(),
+        }
+    }
+
+    /// Returns the length of each primitive collection.
+    pub fn lengths(&self) -> PrimitiveCollectionLengths {
+        PrimitiveCollectionLengths::from(self)
+    }
+
+    /// Sorts the collections by respective priorities/keys.
+    pub fn sort(&mut self) {
+        self.shadows.sort_by_key(|shadow| shadow.order);
+        self.quads.sort_by_key(|quad| quad.order);
+        self.paths.sort_by_key(|path| path.order);
+        self.underlines.sort_by_key(|underline| underline.order);
+        self.monochrome_sprites
+            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
+        self.subpixel_sprites
+            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
+        self.polychrome_sprites
+            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
+        self.surfaces.sort_by_key(|surface| surface.order);
+        self.surface_opacities.resize(self.surfaces.len(), 1.0);
+        self.backdrop_filters.sort_by_key(|filter| filter.order);
+        // Markers normally get distinct, monotonically-increasing orders (children overlap
+        // their group bounds and so sort strictly between the start and end). The `!is_start`
+        // tiebreak only matters for a degenerate empty group whose start and end tie: it keeps
+        // the start (false = 0) ahead of the end (true = 1) so the pair stays well-formed.
+        self.filter_boundaries
+            .sort_by_key(|boundary| (boundary.order, !boundary.is_start));
+    }
+
+    /// Returns a view of the [Shadow](Primitive::Shadow) entries.
+    pub fn shadows(&self) -> &[Shadow] {
+        &self.shadows
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn shadows_mut(&mut self) -> &mut Vec<Shadow> {
+        &mut self.shadows
+    }
+
+    /// Returns a view of the [Quad](Primitive::Quad) entries.
+    pub fn quads(&self) -> &[Quad] {
+        &self.quads
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn quads_mut(&mut self) -> &mut Vec<Quad> {
+        &mut self.quads
+    }
+
+    /// Returns a view of the [Path](Primitive::Path) entries.
+    pub fn paths(&self) -> &[Path<ScaledPixels>] {
+        &self.paths
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn paths_mut(&mut self) -> &mut Vec<Path<ScaledPixels>> {
+        &mut self.paths
+    }
+
+    /// Returns a view of the [Underline](Primitive::Underline) entries.
+    pub fn underlines(&self) -> &[Underline] {
+        &self.underlines
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn underlines_mut(&mut self) -> &mut Vec<Underline> {
+        &mut self.underlines
+    }
+
+    /// Returns a view of the [MonochromeSprite](Primitive::MonochromeSprite) entries.
+    pub fn monochrome_sprites(&self) -> &[MonochromeSprite] {
+        &self.monochrome_sprites
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn monochrome_sprites_mut(&mut self) -> &mut Vec<MonochromeSprite> {
+        &mut self.monochrome_sprites
+    }
+
+    /// Returns a view of the [SubpixelSprite](Primitive::SubpixelSprite) entries.
+    pub fn subpixel_sprites(&self) -> &[SubpixelSprite] {
+        &self.subpixel_sprites
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn subpixel_sprites_mut(&mut self) -> &mut Vec<SubpixelSprite> {
+        &mut self.subpixel_sprites
+    }
+
+    /// Returns a view of the [PolychromeSprite](Primitive::PolychromeSprite) entries.
+    pub fn polychrome_sprites(&self) -> &[PolychromeSprite] {
+        &self.polychrome_sprites
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn polychrome_sprites_mut(&mut self) -> &mut Vec<PolychromeSprite> {
+        &mut self.polychrome_sprites
+    }
+
+    /// Returns a view of the [Surface](Primitive::Surface) entries.
+    pub fn surfaces(&self) -> &[PaintSurface] {
+        &self.surfaces
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn surfaces_mut(&mut self) -> &mut Vec<PaintSurface> {
+        &mut self.surfaces
+    }
+
+    /// Returns the intrinsic opacity of each surface in [Self::surfaces()].
+    ///
+    /// The actual surface primitives are fully opaque. Opacity is applied during compositing.
+    pub fn surface_opacities(&self) -> &[f32] {
+        &self.surface_opacities
+    }
+
+    /// Returns a view of the [BackdropFilter](Primitive::BackdropFilter) entries.
+    pub fn backdrop_filters(&self) -> &[BackdropFilter] {
+        &self.backdrop_filters
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn backdrop_filters_mut(&mut self) -> &mut Vec<BackdropFilter> {
+        &mut self.backdrop_filters
+    }
+
+    /// Returns a view of the [FilterBoundary](Primitive::FilterBoundary) entries.
+    pub fn filter_boundaries(&self) -> &[FilterBoundary] {
+        &self.filter_boundaries
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn filter_boundaries_mut(&mut self) -> &mut Vec<FilterBoundary> {
+        &mut self.filter_boundaries
+    }
+}
+
+/// The number of elements of each [PrimitiveType] in [PrimitiveCollections].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrimitiveCollectionLengths(enum_map::EnumMap<PrimitiveType, usize>);
+impl From<&PrimitiveCollections> for PrimitiveCollectionLengths {
+    fn from(value: &PrimitiveCollections) -> Self {
+        Self(enum_map::EnumMap::from_fn(|kind| value.len(kind)))
+    }
+}
+impl std::ops::Index<PrimitiveType> for PrimitiveCollectionLengths {
+    type Output = usize;
+    fn index(&self, index: PrimitiveType) -> &Self::Output {
+        &self.0[index]
+    }
+}
+
+/// Collection of iterators of each bin within [PrimitiveCollections].
 #[cfg_attr(
     all(
         any(target_os = "linux", target_os = "freebsd"),
@@ -454,7 +673,7 @@ impl Primitive {
     ),
     allow(dead_code)
 )]
-struct BatchIterator<'a> {
+pub struct PrimitiveIterators<'a> {
     shadows_start: usize,
     shadows_iter: Peekable<slice::Iter<'a, Shadow>>,
     quads_start: usize,
@@ -478,80 +697,89 @@ struct BatchIterator<'a> {
     filter_boundaries_iter: Peekable<slice::Iter<'a, FilterBoundary>>,
 }
 
-impl<'a> BatchIterator<'a> {
-    fn new(scene: &'a Scene) -> Self {
-        Self {
+impl PrimitiveCollections {
+    /// Returns an iterator over each primitive in the collection.
+    pub fn iter(&self) -> PrimitiveIterators<'_> {
+        PrimitiveIterators {
             shadows_start: 0,
-            shadows_iter: scene.shadows.iter().peekable(),
+            shadows_iter: self.shadows.iter().peekable(),
             quads_start: 0,
-            quads_iter: scene.quads.iter().peekable(),
+            quads_iter: self.quads.iter().peekable(),
             paths_start: 0,
-            paths: &scene.paths,
-            paths_iter: scene.paths.iter().peekable(),
+            paths: &self.paths,
+            paths_iter: self.paths.iter().peekable(),
             underlines_start: 0,
-            underlines_iter: scene.underlines.iter().peekable(),
+            underlines_iter: self.underlines.iter().peekable(),
             monochrome_sprites_start: 0,
-            monochrome_sprites_iter: scene.monochrome_sprites.iter().peekable(),
+            monochrome_sprites_iter: self.monochrome_sprites.iter().peekable(),
             subpixel_sprites_start: 0,
-            subpixel_sprites_iter: scene.subpixel_sprites.iter().peekable(),
+            subpixel_sprites_iter: self.subpixel_sprites.iter().peekable(),
             polychrome_sprites_start: 0,
-            polychrome_sprites_iter: scene.polychrome_sprites.iter().peekable(),
+            polychrome_sprites_iter: self.polychrome_sprites.iter().peekable(),
             surfaces_start: 0,
-            surfaces_iter: scene.surfaces.iter().peekable(),
+            surfaces_iter: self.surfaces.iter().peekable(),
             backdrop_filters_start: 0,
-            backdrop_filters_iter: scene.backdrop_filters.iter().peekable(),
+            backdrop_filters_iter: self.backdrop_filters.iter().peekable(),
             filter_boundaries_start: 0,
-            filter_boundaries_iter: scene.filter_boundaries.iter().peekable(),
+            filter_boundaries_iter: self.filter_boundaries.iter().peekable(),
         }
     }
 }
 
-fn precedes_limit(
-    order: DrawOrder,
-    kind: PrimitiveKind,
-    limit: Option<(DrawOrder, PrimitiveKind)>,
-) -> bool {
-    limit.is_none_or(|limit| (order, kind) < limit)
+impl<'a> PrimitiveIterators<'a> {
+    fn precedes_limit(
+        order: DrawOrder,
+        kind: PrimitiveSortKey,
+        limit: Option<(DrawOrder, PrimitiveSortKey)>,
+    ) -> bool {
+        limit.is_none_or(|limit| (order, kind) < limit)
+    }
+
+    fn has_corner_smoothing(corner_smoothing: f32) -> bool {
+        corner_smoothing > 0.0
+    }
 }
 
-fn has_corner_smoothing(corner_smoothing: f32) -> bool {
-    corner_smoothing > 0.0
-}
-
-impl<'a> Iterator for BatchIterator<'a> {
+impl<'a> Iterator for PrimitiveIterators<'a> {
     type Item = PrimitiveBatch;
 
     fn next(&mut self) -> Option<Self::Item> {
         let orders_and_kinds = [
             (
                 self.shadows_iter.peek().map(|s| s.order),
-                PrimitiveKind::Shadow,
+                PrimitiveSortKey::Shadow,
             ),
-            (self.quads_iter.peek().map(|q| q.order), PrimitiveKind::Quad),
-            (self.paths_iter.peek().map(|q| q.order), PrimitiveKind::Path),
+            (
+                self.quads_iter.peek().map(|q| q.order),
+                PrimitiveSortKey::Quad,
+            ),
+            (
+                self.paths_iter.peek().map(|q| q.order),
+                PrimitiveSortKey::Path,
+            ),
             (
                 self.underlines_iter.peek().map(|u| u.order),
-                PrimitiveKind::Underline,
+                PrimitiveSortKey::Underline,
             ),
             (
                 self.monochrome_sprites_iter.peek().map(|s| s.order),
-                PrimitiveKind::MonochromeSprite,
+                PrimitiveSortKey::MonochromeSprite,
             ),
             (
                 self.subpixel_sprites_iter.peek().map(|s| s.order),
-                PrimitiveKind::SubpixelSprite,
+                PrimitiveSortKey::SubpixelSprite,
             ),
             (
                 self.polychrome_sprites_iter.peek().map(|s| s.order),
-                PrimitiveKind::PolychromeSprite,
+                PrimitiveSortKey::PolychromeSprite,
             ),
             (
                 self.surfaces_iter.peek().map(|s| s.order),
-                PrimitiveKind::Surface,
+                PrimitiveSortKey::Surface,
             ),
             (
                 self.backdrop_filters_iter.peek().map(|f| f.order),
-                PrimitiveKind::BackdropFilter,
+                PrimitiveSortKey::BackdropFilter,
             ),
             (
                 self.filter_boundaries_iter.peek().map(|b| b.order),
@@ -559,8 +787,8 @@ impl<'a> Iterator for BatchIterator<'a> {
                 // where the next marker sorts relative to draw batches at an equal order
                 // (start before content, end after).
                 match self.filter_boundaries_iter.peek() {
-                    Some(boundary) if boundary.is_start => PrimitiveKind::FilterBoundaryStart,
-                    _ => PrimitiveKind::FilterBoundaryEnd,
+                    Some(boundary) if boundary.is_start => PrimitiveSortKey::FilterBoundaryStart,
+                    _ => PrimitiveSortKey::FilterBoundaryEnd,
                 },
             ),
         ];
@@ -583,17 +811,17 @@ impl<'a> Iterator for BatchIterator<'a> {
         let max_order_and_kind = second;
 
         match batch_kind {
-            PrimitiveKind::Shadow => {
+            PrimitiveSortKey::Shadow => {
                 let smoothed =
-                    has_corner_smoothing(self.shadows_iter.peek().unwrap().corner_smoothing);
+                    Self::has_corner_smoothing(self.shadows_iter.peek().unwrap().corner_smoothing);
                 let shadows_start = self.shadows_start;
                 let mut shadows_end = shadows_start + 1;
                 self.shadows_iter.next();
                 while self
                     .shadows_iter
                     .next_if(|shadow| {
-                        precedes_limit(shadow.order, batch_kind, max_order_and_kind)
-                            && has_corner_smoothing(shadow.corner_smoothing) == smoothed
+                        Self::precedes_limit(shadow.order, batch_kind, max_order_and_kind)
+                            && Self::has_corner_smoothing(shadow.corner_smoothing) == smoothed
                     })
                     .is_some()
                 {
@@ -605,17 +833,17 @@ impl<'a> Iterator for BatchIterator<'a> {
                     smoothed,
                 })
             }
-            PrimitiveKind::Quad => {
+            PrimitiveSortKey::Quad => {
                 let smoothed =
-                    has_corner_smoothing(self.quads_iter.peek().unwrap().corner_smoothing);
+                    Self::has_corner_smoothing(self.quads_iter.peek().unwrap().corner_smoothing);
                 let quads_start = self.quads_start;
                 let mut quads_end = quads_start + 1;
                 self.quads_iter.next();
                 while self
                     .quads_iter
                     .next_if(|quad| {
-                        precedes_limit(quad.order, batch_kind, max_order_and_kind)
-                            && has_corner_smoothing(quad.corner_smoothing) == smoothed
+                        Self::precedes_limit(quad.order, batch_kind, max_order_and_kind)
+                            && Self::has_corner_smoothing(quad.corner_smoothing) == smoothed
                     })
                     .is_some()
                 {
@@ -627,13 +855,15 @@ impl<'a> Iterator for BatchIterator<'a> {
                     smoothed,
                 })
             }
-            PrimitiveKind::Path => {
+            PrimitiveSortKey::Path => {
                 let paths_start = self.paths_start;
                 let mut paths_end = paths_start + 1;
                 self.paths_iter.next();
                 while self
                     .paths_iter
-                    .next_if(|path| precedes_limit(path.order, batch_kind, max_order_and_kind))
+                    .next_if(|path| {
+                        Self::precedes_limit(path.order, batch_kind, max_order_and_kind)
+                    })
                     .is_some()
                 {
                     paths_end += 1;
@@ -656,14 +886,14 @@ impl<'a> Iterator for BatchIterator<'a> {
                     sprite_count,
                 })
             }
-            PrimitiveKind::Underline => {
+            PrimitiveSortKey::Underline => {
                 let underlines_start = self.underlines_start;
                 let mut underlines_end = underlines_start + 1;
                 self.underlines_iter.next();
                 while self
                     .underlines_iter
                     .next_if(|underline| {
-                        precedes_limit(underline.order, batch_kind, max_order_and_kind)
+                        Self::precedes_limit(underline.order, batch_kind, max_order_and_kind)
                     })
                     .is_some()
                 {
@@ -672,7 +902,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                 self.underlines_start = underlines_end;
                 Some(PrimitiveBatch::Underlines(underlines_start..underlines_end))
             }
-            PrimitiveKind::MonochromeSprite => {
+            PrimitiveSortKey::MonochromeSprite => {
                 let texture_id = self.monochrome_sprites_iter.peek().unwrap().tile.texture_id;
                 let sprites_start = self.monochrome_sprites_start;
                 let mut sprites_end = sprites_start + 1;
@@ -680,7 +910,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                 while self
                     .monochrome_sprites_iter
                     .next_if(|sprite| {
-                        precedes_limit(sprite.order, batch_kind, max_order_and_kind)
+                        Self::precedes_limit(sprite.order, batch_kind, max_order_and_kind)
                             && sprite.tile.texture_id == texture_id
                     })
                     .is_some()
@@ -693,7 +923,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                     range: sprites_start..sprites_end,
                 })
             }
-            PrimitiveKind::SubpixelSprite => {
+            PrimitiveSortKey::SubpixelSprite => {
                 let texture_id = self.subpixel_sprites_iter.peek().unwrap().tile.texture_id;
                 let sprites_start = self.subpixel_sprites_start;
                 let mut sprites_end = sprites_start + 1;
@@ -701,7 +931,7 @@ impl<'a> Iterator for BatchIterator<'a> {
                 while self
                     .subpixel_sprites_iter
                     .next_if(|sprite| {
-                        precedes_limit(sprite.order, batch_kind, max_order_and_kind)
+                        Self::precedes_limit(sprite.order, batch_kind, max_order_and_kind)
                             && sprite.tile.texture_id == texture_id
                     })
                     .is_some()
@@ -714,19 +944,19 @@ impl<'a> Iterator for BatchIterator<'a> {
                     range: sprites_start..sprites_end,
                 })
             }
-            PrimitiveKind::PolychromeSprite => {
+            PrimitiveSortKey::PolychromeSprite => {
                 let first_sprite = self.polychrome_sprites_iter.peek().unwrap();
                 let texture_id = first_sprite.tile.texture_id;
-                let smoothed = has_corner_smoothing(first_sprite.corner_smoothing);
+                let smoothed = Self::has_corner_smoothing(first_sprite.corner_smoothing);
                 let sprites_start = self.polychrome_sprites_start;
                 let mut sprites_end = sprites_start + 1;
                 self.polychrome_sprites_iter.next();
                 while self
                     .polychrome_sprites_iter
                     .next_if(|sprite| {
-                        precedes_limit(sprite.order, batch_kind, max_order_and_kind)
+                        Self::precedes_limit(sprite.order, batch_kind, max_order_and_kind)
                             && sprite.tile.texture_id == texture_id
-                            && has_corner_smoothing(sprite.corner_smoothing) == smoothed
+                            && Self::has_corner_smoothing(sprite.corner_smoothing) == smoothed
                     })
                     .is_some()
                 {
@@ -739,14 +969,14 @@ impl<'a> Iterator for BatchIterator<'a> {
                     smoothed,
                 })
             }
-            PrimitiveKind::Surface => {
+            PrimitiveSortKey::Surface => {
                 let surfaces_start = self.surfaces_start;
                 let mut surfaces_end = surfaces_start + 1;
                 self.surfaces_iter.next();
                 while self
                     .surfaces_iter
                     .next_if(|surface| {
-                        precedes_limit(surface.order, batch_kind, max_order_and_kind)
+                        Self::precedes_limit(surface.order, batch_kind, max_order_and_kind)
                     })
                     .is_some()
                 {
@@ -755,13 +985,15 @@ impl<'a> Iterator for BatchIterator<'a> {
                 self.surfaces_start = surfaces_end;
                 Some(PrimitiveBatch::Surfaces(surfaces_start..surfaces_end))
             }
-            PrimitiveKind::BackdropFilter => {
+            PrimitiveSortKey::BackdropFilter => {
                 let backdrop_filters_start = self.backdrop_filters_start;
                 let mut backdrop_filters_end = backdrop_filters_start + 1;
                 self.backdrop_filters_iter.next();
                 while self
                     .backdrop_filters_iter
-                    .next_if(|filter| precedes_limit(filter.order, batch_kind, max_order_and_kind))
+                    .next_if(|filter| {
+                        Self::precedes_limit(filter.order, batch_kind, max_order_and_kind)
+                    })
                     .is_some()
                 {
                     backdrop_filters_end += 1;
@@ -773,7 +1005,7 @@ impl<'a> Iterator for BatchIterator<'a> {
             }
             // Boundaries are emitted one at a time (never merged) so the renderer can switch
             // render targets at exactly the right point in the batch stream.
-            PrimitiveKind::FilterBoundaryStart | PrimitiveKind::FilterBoundaryEnd => {
+            PrimitiveSortKey::FilterBoundaryStart | PrimitiveSortKey::FilterBoundaryEnd => {
                 let index = self.filter_boundaries_start;
                 self.filter_boundaries_iter.next();
                 self.filter_boundaries_start = index + 1;
@@ -1567,7 +1799,7 @@ mod tests {
             replay.replay(0..scene.len(), &scene);
             replay.finish();
             assert_eq!(replay.render_commands(), scene.render_commands());
-            assert_eq!(replay.surface_opacities(), &[1.0]);
+            assert_eq!(replay.primitives().surface_opacities(), &[1.0]);
             assert!(replay.layer_stack.is_empty());
             assert!(!replay.is_in_filter_group());
         }
@@ -1604,7 +1836,7 @@ mod tests {
         let commands = scene.render_commands().to_vec();
 
         // Primitive storage is public, so direct mutation must change the compiled plan.
-        scene.quads.push(quad());
+        scene.primitives.quads.push(quad());
         scene.finish();
         assert_ne!(scene.render_commands(), commands);
         assert_eq!(scene.render_plan().requirements().instance_batch_count, 1);
@@ -1632,7 +1864,7 @@ mod tests {
         let mut scene = Scene::default();
         let mut quad = quad();
         quad.order = DrawOrder::MAX;
-        scene.quads.push(quad);
+        scene.primitives.quads.push(quad);
         scene.finish();
 
         assert!(matches!(

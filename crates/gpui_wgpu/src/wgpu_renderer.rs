@@ -394,7 +394,8 @@ mod tests {
     fn large_filter_scenes_reserve_unique_uniform_slots() {
         let mut scene = Scene::default();
         scene
-            .backdrop_filters
+            .primitives_mut()
+            .backdrop_filters_mut()
             .resize_with(100, BackdropFilter::default);
         scene.finish();
 

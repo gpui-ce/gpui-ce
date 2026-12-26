@@ -991,9 +991,8 @@ mod tests {
         });
         let full_tile_bounds = window.update(|window, _| {
             window
-                .rendered_frame
-                .scene
-                .polychrome_sprites
+                .rendered_primitives()
+                .polychrome_sprites()
                 .last()
                 .expect("fill image should paint a sprite")
                 .tile
@@ -1009,9 +1008,8 @@ mod tests {
 
         let (rendered_bounds, rendered_tile_bounds, scale_factor) = window.update(|window, _| {
             let sprite = window
-                .rendered_frame
-                .scene
-                .polychrome_sprites
+                .rendered_primitives()
+                .polychrome_sprites()
                 .last()
                 .expect("cover image should paint a sprite");
             (sprite.bounds, sprite.tile.bounds, window.scale_factor())
@@ -1054,9 +1052,8 @@ mod tests {
 
         let (rendered_bounds, scale_factor) = window.update(|window, _| {
             let sprite = window
-                .rendered_frame
-                .scene
-                .polychrome_sprites
+                .rendered_primitives()
+                .polychrome_sprites()
                 .last()
                 .expect("contained image should paint a sprite");
             (sprite.bounds, window.scale_factor())
@@ -1086,9 +1083,8 @@ mod tests {
         let (corner_radius, expected_corner_radius) = window.update(|window, _| {
             (
                 window
-                    .rendered_frame
-                    .scene
-                    .polychrome_sprites
+                    .rendered_primitives()
+                    .polychrome_sprites()
                     .last()
                     .map(|sprite| sprite.corner_radii.top_left),
                 px(50.).scale(window.scale_factor()),

@@ -26,7 +26,7 @@ pub(super) fn render_to_view(
     };
     // Prune once against the complete scene. Doing this inside each draw batch would evict a
     // texture that reappears after an intervening primitive and recreate its platform view.
-    renderer.retain_surface_cache(&scene.surfaces);
+    renderer.retain_surface_cache(&scene.primitives().surfaces());
 
     match FrameEncoder::new(renderer, scene, targets).encode(readback) {
         Ok(command_buffer) => Some(renderer.resources().queue.submit([command_buffer])),
@@ -399,7 +399,7 @@ impl<'a> FrameEncoder<'a> {
                     if *rasterization_vertex_count == 0 {
                         continue;
                     }
-                    let paths = &self.scene.paths[range.clone()];
+                    let paths = &self.scene.primitives().paths()[range.clone()];
                     drop(pass);
                     let rasterized = self.renderer.draw_paths_to_intermediate(
                         &mut self.encoder,
@@ -422,7 +422,7 @@ impl<'a> FrameEncoder<'a> {
                 }
                 RenderCommand::Batch(PrimitiveBatch::BackdropFilters(range)) => {
                     drop(pass);
-                    for filter in &self.scene.backdrop_filters[range.clone()] {
+                    for filter in &self.scene.primitives().backdrop_filters()[range.clone()] {
                         let snapshot = self.targets.inherits_backdrop().then(|| {
                             self.renderer.snapshot_backdrop(
                                 &mut self.encoder,
@@ -472,7 +472,7 @@ impl<'a> FrameEncoder<'a> {
                         self.renderer.resources().filter_group_views[index.as_usize()].clone();
                     self.targets.enter(
                         target,
-                        self.scene.filter_boundaries[*boundary_index]
+                        self.scene.primitives().filter_boundaries()[*boundary_index]
                             .filters
                             .is_empty(),
                     );
@@ -491,7 +491,7 @@ impl<'a> FrameEncoder<'a> {
                 } => {
                     drop(pass);
                     let (filtered, parent) = self.targets.exit();
-                    let boundary = &self.scene.filter_boundaries[*boundary_index];
+                    let boundary = &self.scene.primitives().filter_boundaries()[*boundary_index];
                     self.renderer.blur_and_composite(
                         &mut self.encoder,
                         &filtered,
@@ -562,42 +562,39 @@ fn encode_inline_batch(
     instances: &mut InstanceUpload,
     pass: &mut wgpu::RenderPass<'_>,
 ) -> DrawResult {
+    let primitives = scene.primitives();
     match batch {
         PrimitiveBatch::Quads { range, smoothed } => {
-            renderer.draw_quads(&scene.quads[range.clone()], *smoothed, instances, pass)
+            let primitive = &primitives.quads()[range.clone()];
+            renderer.draw_quads(primitive, *smoothed, instances, pass)
         }
         PrimitiveBatch::Shadows { range, smoothed } => {
-            renderer.draw_shadows(&scene.shadows[range.clone()], *smoothed, instances, pass)
+            let primitive = &primitives.shadows()[range.clone()];
+            renderer.draw_shadows(primitive, *smoothed, instances, pass)
         }
         PrimitiveBatch::Underlines(range) => {
-            renderer.draw_underlines(&scene.underlines[range.clone()], instances, pass)
+            let primitive = &primitives.underlines()[range.clone()];
+            renderer.draw_underlines(primitive, instances, pass)
         }
-        PrimitiveBatch::MonochromeSprites { texture_id, range } => renderer
-            .draw_monochrome_sprites(
-                &scene.monochrome_sprites[range.clone()],
-                *texture_id,
-                instances,
-                pass,
-            ),
-        PrimitiveBatch::SubpixelSprites { texture_id, range } => renderer.draw_subpixel_sprites(
-            &scene.subpixel_sprites[range.clone()],
-            *texture_id,
-            instances,
-            pass,
-        ),
+        PrimitiveBatch::MonochromeSprites { texture_id, range } => {
+            let primitive = &primitives.monochrome_sprites()[range.clone()];
+            renderer.draw_monochrome_sprites(primitive, *texture_id, instances, pass)
+        }
+        PrimitiveBatch::SubpixelSprites { texture_id, range } => {
+            let primitive = &primitives.subpixel_sprites()[range.clone()];
+            renderer.draw_subpixel_sprites(primitive, *texture_id, instances, pass)
+        }
         PrimitiveBatch::PolychromeSprites {
             texture_id,
             range,
             smoothed,
-        } => renderer.draw_polychrome_sprites(
-            &scene.polychrome_sprites[range.clone()],
-            *texture_id,
-            *smoothed,
-            instances,
-            pass,
-        ),
+        } => {
+            let primitive = &primitives.polychrome_sprites()[range.clone()];
+            renderer.draw_polychrome_sprites(primitive, *texture_id, *smoothed, instances, pass)
+        }
         PrimitiveBatch::Surfaces(range) => {
-            renderer.draw_surfaces(&scene.surfaces[range.clone()], pass)
+            let primitive = &primitives.surfaces()[range.clone()];
+            renderer.draw_surfaces(primitive, pass)
         }
         PrimitiveBatch::Paths { .. }
         | PrimitiveBatch::BackdropFilters(_)
