@@ -135,12 +135,16 @@ pub(crate) struct DeferredPriorityStackCache(Vec<usize>);
 impl DeferredPriorityStackCache {
     pub(crate) fn push(priority: usize, cx: &mut App) {
         let entity = cx.get_global_or_insert_default::<Self>();
-        entity.as_mut(cx).0.push(priority);
+        entity.update(cx, |deferred_cache, _cx| {
+            deferred_cache.0.push(priority);
+        });
     }
 
     pub(crate) fn pop(cx: &mut App) {
         let entity = cx.get_global_or_insert_default::<Self>();
-        entity.as_mut(cx).0.pop();
+        entity.update(cx, |deferred_cache, _cx| {
+            deferred_cache.0.pop();
+        });
     }
 
     fn current_depth(cx: &App) -> Option<usize> {

@@ -5141,14 +5141,18 @@ impl GroupHitboxes {
 
     pub fn push(name: SharedString, hitbox_id: HitboxId, cx: &mut App) {
         let entity = cx.get_global_or_insert_default::<Self>();
-        let mut group = entity.as_mut(cx);
-        group.0.entry(name).or_default().push(hitbox_id);
+        entity.update(cx, |group, cx| {
+            group.0.entry(name).or_default().push(hitbox_id);
+            cx.notify_minimal();
+        });
     }
 
     pub fn pop(name: &SharedString, cx: &mut App) {
         let entity = cx.get_global_or_insert_default::<Self>();
-        let mut group = entity.as_mut(cx);
-        group.0.get_mut(name).unwrap().pop();
+        entity.update(cx, |group, cx| {
+            group.0.get_mut(name).unwrap().pop();
+            cx.notify_minimal();
+        });
     }
 }
 
