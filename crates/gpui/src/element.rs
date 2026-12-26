@@ -337,6 +337,18 @@ pub trait IntoElement: Sized {
     }
 }
 
+/// The body that would normally be implemented via `#[derive(IntoElement)]`.
+/// Can be used to hand-implement [IntoElement] for types that are [Render] or [RenderOnce] but cannot use the derive syntax.
+#[macro_export]
+macro_rules! impl_view_element {
+    () => {
+        type Element = gpui::ViewElement<Self>;
+        fn into_element(self) -> Self::Element {
+            gpui::ViewElement::new(self)
+        }
+    };
+}
+
 impl<T: IntoElement> FluentBuilder for T {}
 
 /// A view: an entity that GPUI draws in a window.
